@@ -92,12 +92,13 @@ class MainScene extends Phaser.Scene {
       cornerGraphics.fillCircle(cx, cy, 3);
     });
 
-    // 7. 텍스처 생성 (플레이어, 환도, 적, 매화 꽃잎들)
+    // 7. 텍스처 생성 (플레이어, 환도, 적, 매화 꽃잎들, 매화 체력 문양)
     this.createPlayerTexture();
     this.createHwandoTextures();
     this.createEnemyTexture();
     this.createEnemyHwandoTextures();
     this.createPetalTextures();
+    this.createPlumBlossomTextures();
 
     // 8. 플레이어 생성 및 물리 설정 (맵 정중앙 배치)
     const playerStartX = ARENA.x + ARENA.width / 2;
@@ -125,9 +126,6 @@ class MainScene extends Phaser.Scene {
     // 10. 적 관리 그룹 생성
     this.enemies = this.physics.add.group();
 
-    // 시작 시 맵 4분면 중앙에 고정 4마리 스폰
-    this.spawnInitialEnemies();
-
     // 11. 충돌 처리 등록 (충돌 시 즉시 처치 & 핀볼 연속 타격)
     this.physics.add.collider(this.player, this.enemies, this.handleCombatCollision, null, this);
 
@@ -135,10 +133,18 @@ class MainScene extends Phaser.Scene {
     this.slashGraphics = this.add.graphics();
     this.slashGraphics.setDepth(15);
 
-    // 점수, 연참, 상태 변수
+    // 점수, 연참, 체력, 게임 오버, 타이틀 상태 변수
     this.score = 0;
     this.turnComboCount = 0; // 한 턴 내 연속 처치 연참 카운트
-    this.turnState = 'PLAYER_INPUT'; // 'PLAYER_INPUT' | 'PLAYER_MOVING' | 'ENEMY_TURN' | 'RESPAWN'
+    this.maxHp = 5;
+    this.hp = 5;
+    this.isGameOver = false;
+    this.hpBlossoms = [];
+    this.gameOverContainer = null;
+    this.grayscaleFx = null;
+    this.titleContainer = null;
+    this.titlePetalTimer = null;
+    this.turnState = 'TITLE'; // 'TITLE' | 'PLAYER_INPUT' | 'PLAYER_MOVING' | 'ENEMY_TURN' | 'RESPAWN' | 'GAME_OVER'
     this.lastPetalTime = 0;
     this.lastPlayerHitTime = 0;
     this.playerAttackedThisTurn = false;
@@ -154,17 +160,23 @@ class MainScene extends Phaser.Scene {
     // 조준선 그래픽스
     this.aimGraphics = this.add.graphics();
 
-    // 12. 상단 HUD UI (좌측 상단: 점수 숫자만 / 우측 상단: N 연참)
+    // 12. 상단 HUD UI (좌측 상단: 점수 / 점수 아래줄: N 연참 / 우측 상단: 매화 체력 5개)
     this.createHudUI();
+    this.setHudVisible(false); // 시작 화면에서는 HUD를 숨기고 출두 시 표시
 
     // 13. 슬링샷 입력 이벤트 등록
     this.setupInput();
+
+    // 14. 시작 화면 (타이틀 현판 & 출두 버튼) 표시
+    this.showTitleScreen();
+
+    if (window.SwordSlingBoot) window.SwordSlingBoot.gameReady(this);
   }
 
-  // 상단 HUD UI (동양풍 서체 Song Myung)
+  // 상단 HUD UI (좌측 상단: 점수 숫자 / 점수 아래줄: N 연참 / 우측 상단: 매화 체력 5개)
   createHudUI() {
     // 좌측 상단 모서리: 점수(숫자만 표기)
-    this.scoreText = this.add.text(ARENA.x + 18, ARENA.y + 16, '0', {
+    this.scoreText = this.add.text(ARENA.x + 18, ARENA.y + 14, '0', {
       fontSize: '26px',
       fontStyle: 'bold',
       fontFamily: "'Song Myung', 'Noto Serif KR', serif",
@@ -174,17 +186,505 @@ class MainScene extends Phaser.Scene {
     });
     this.scoreText.setDepth(30);
 
-    // 우측 상단 모서리: 연참 수 (N 연참)
-    this.comboText = this.add.text(ARENA.x + ARENA.width - 18, ARENA.y + 16, '', {
-      fontSize: '24px',
+    // 점수 바로 아래줄: 연참 수 (N 연참)
+    this.comboText = this.add.text(ARENA.x + 18, ARENA.y + 45, '', {
+      fontSize: '20px',
       fontStyle: 'bold',
       fontFamily: "'Song Myung', 'Noto Serif KR', serif",
       fill: '#ff7096',
       stroke: '#0c0a08',
-      strokeThickness: 5
+      strokeThickness: 4
     });
-    this.comboText.setOrigin(1, 0);
+    this.comboText.setOrigin(0, 0);
     this.comboText.setDepth(30);
+
+    // 점수 반대편 (우측 상단 모서리): 매화 문양 체력 5개 가로 배치
+    this.hpBlossoms = [];
+    const blossomY = ARENA.y + 26;
+    const spacing = 26;
+    const startX = ARENA.x + ARENA.width - 18 - 4 * spacing; // 맨 오른쪽이 442에 위치 (인덱스 0: 맨 왼쪽 338 ~ 인덱스 4: 맨 오른쪽 442)
+
+    for (let i = 0; i < this.maxHp; i++) {
+      const bx = startX + i * spacing;
+      const blossom = this.add.sprite(bx, blossomY, 'hp_plum_active');
+      blossom.setScale(0.82);
+      blossom.setDepth(30);
+      this.hpBlossoms.push(blossom);
+    }
+  }
+
+  // 상단 HUD 표시/숨김 헬퍼
+  setHudVisible(visible) {
+    if (this.scoreText) this.scoreText.setVisible(visible);
+    if (this.comboText) this.comboText.setVisible(visible);
+    if (this.hpBlossoms) {
+      this.hpBlossoms.forEach(b => b.setVisible(visible));
+    }
+  }
+
+  // 게임 시작 타이틀 화면 (게임 마크 '핀볼 검객' & '출두' 버튼)
+  showTitleScreen() {
+    this.titleContainer = this.add.container(0, 0);
+    this.titleContainer.setDepth(50);
+
+    const cx = ARENA.x + ARENA.width / 2;
+
+    // 1) 배경 은은한 앰비언트 매화 꽃잎비
+    this.titlePetalTimer = this.time.addEvent({
+      delay: 450,
+      callback: () => {
+        if (this.turnState !== 'TITLE') return;
+        const px = Phaser.Math.Between(ARENA.x + 20, ARENA.x + ARENA.width - 20);
+        const petalKey = Phaser.Math.RND.pick(['petal_pink', 'petal_red', 'petal_white']);
+        const petal = this.add.sprite(px, ARENA.y - 10, petalKey);
+        petal.setDepth(45);
+        petal.setScale(Phaser.Math.FloatBetween(0.7, 1.15));
+        petal.setAlpha(Phaser.Math.FloatBetween(0.7, 0.95));
+        petal.setRotation(Phaser.Math.FloatBetween(0, Math.PI * 2));
+
+        this.tweens.add({
+          targets: petal,
+          y: ARENA.y + ARENA.height + 25,
+          x: px + Phaser.Math.Between(-35, 35),
+          rotation: petal.rotation + Phaser.Math.FloatBetween(-3, 3),
+          duration: Phaser.Math.Between(3600, 5200),
+          ease: 'Linear',
+          onComplete: () => petal.destroy()
+        });
+      },
+      loop: true
+    });
+
+    // 2) 게임 중앙 상단: 게임 마크 (핀볼 검객 전통 현판)
+    const logoY = ARENA.y + 155;
+    const logoContainer = this.add.container(0, 0);
+
+    const plaqueW = 330;
+    const plaqueH = 130;
+    const px = cx - plaqueW / 2;
+    const py = logoY - plaqueH / 2;
+
+    const plaqueBg = this.add.graphics();
+    // 흑칠 목재 바탕
+    plaqueBg.fillStyle(0x16100c, 0.96);
+    plaqueBg.fillRect(px, py, plaqueW, plaqueH);
+
+    // 황금/황동 외곽 테두리
+    plaqueBg.lineStyle(3.5, 0xd4af37, 1);
+    plaqueBg.strokeRect(px, py, plaqueW, plaqueH);
+
+    // 단청 주홍 안쪽 테두리
+    plaqueBg.lineStyle(1.5, 0x8f2d24, 0.9);
+    plaqueBg.strokeRect(px + 5, py + 5, plaqueW - 10, plaqueH - 10);
+
+    // 네 모서리 금구 장식
+    const cornerSize = 14;
+    const corners = [
+      [px, py],
+      [px + plaqueW, py],
+      [px, py + plaqueH],
+      [px + plaqueW, py + plaqueH]
+    ];
+    plaqueBg.fillStyle(0xd4af37, 1);
+    corners.forEach(([kx, ky]) => {
+      plaqueBg.fillRect(kx - cornerSize / 2, ky - cornerSize / 2, cornerSize, cornerSize);
+    });
+    plaqueBg.fillStyle(0x16100c, 1);
+    corners.forEach(([kx, ky]) => {
+      plaqueBg.fillCircle(kx, ky, 2.5);
+    });
+
+    // 상단 아치 장식선
+    plaqueBg.lineStyle(2, 0xd4af37, 0.8);
+    plaqueBg.lineBetween(cx - 60, py + 2, cx + 60, py + 2);
+
+    logoContainer.add(plaqueBg);
+
+    // 현판 내부 텍스트
+    const subHeader = this.add.text(cx, logoY - 36, '―  梅 花 劍 法  ―', {
+      fontSize: '15px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#cbd5e0',
+      stroke: '#0c0a08',
+      strokeThickness: 3
+    }).setOrigin(0.5, 0.5);
+
+    const mainTitle = this.add.text(cx, logoY + 4, '핀  볼  검  객', {
+      fontSize: '42px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#ffd700',
+      stroke: '#0c0a08',
+      strokeThickness: 7
+    }).setOrigin(0.5, 0.5);
+
+    const genreSub = this.add.text(cx, logoY + 42, '彈 珠 劍 客  ·  조 선  턴 제  슬 링 샷', {
+      fontSize: '13px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#ff85a0',
+      stroke: '#0c0a08',
+      strokeThickness: 3
+    }).setOrigin(0.5, 0.5);
+
+    // 좌우 홍매화 문양 장식
+    const leftPlum = this.add.sprite(cx - 130, logoY + 4, 'hp_plum_active').setScale(0.85);
+    const rightPlum = this.add.sprite(cx + 130, logoY + 4, 'hp_plum_active').setScale(0.85);
+
+    logoContainer.add([subHeader, mainTitle, genreSub, leftPlum, rightPlum]);
+
+    // 타이틀 로고 은은한 부유 애니메이션
+    this.tweens.add({
+      targets: logoContainer,
+      y: '-=6',
+      duration: 1700,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut'
+    });
+
+    this.titleContainer.add(logoContainer);
+
+    // 3) 최고 기록 표기
+    const HIGH_SCORE_KEY = 'swordsling_highscore';
+    const bestScore = parseInt(localStorage.getItem(HIGH_SCORE_KEY), 10) || 0;
+    const bestText = this.add.text(cx, logoY + 96, `최 고  기 록 : ${bestScore.toLocaleString()} 점`, {
+      fontSize: '16px',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#e2e8f0',
+      stroke: '#0c0a08',
+      strokeThickness: 3
+    }).setOrigin(0.5, 0.5);
+    this.titleContainer.add(bestText);
+
+    // 4) 검객 발치 원상(圓相) 결투 문양
+    const zenDeco = this.add.graphics();
+    zenDeco.lineStyle(2, 0x4a3527, 0.6);
+    zenDeco.strokeCircle(cx, ARENA.y + 440, 50);
+    zenDeco.lineStyle(1, 0x8f2d24, 0.4);
+    zenDeco.strokeCircle(cx, ARENA.y + 440, 60);
+    this.titleContainer.add(zenDeco);
+
+    // 5) 게임 시작 버튼 ("출두" - 出頭)
+    const btnX = cx;
+    const btnY = ARENA.y + 575;
+    const btnW = 200;
+    const btnH = 56;
+
+    const btnContainer = this.add.container(0, 0);
+    const btnBg = this.add.graphics();
+
+    const drawStartBtn = (bgColor, strokeColor, strokeWidth = 3) => {
+      btnBg.clear();
+      btnBg.fillStyle(bgColor, 1);
+      btnBg.fillRect(btnX - btnW / 2, btnY - btnH / 2, btnW, btnH);
+      btnBg.lineStyle(strokeWidth, strokeColor, 1);
+      btnBg.strokeRect(btnX - btnW / 2, btnY - btnH / 2, btnW, btnH);
+      btnBg.lineStyle(1.5, 0x8f2d24, 0.9);
+      btnBg.strokeRect(btnX - btnW / 2 + 4, btnY - btnH / 2 + 4, btnW - 8, btnH - 8);
+
+      const cSize = 10;
+      const bCorners = [
+        [btnX - btnW / 2, btnY - btnH / 2],
+        [btnX + btnW / 2, btnY - btnH / 2],
+        [btnX - btnW / 2, btnY + btnH / 2],
+        [btnX + btnW / 2, btnY + btnH / 2]
+      ];
+      btnBg.fillStyle(0xd4af37, 1);
+      bCorners.forEach(([bx, by]) => {
+        btnBg.fillRect(bx - cSize / 2, by - cSize / 2, cSize, cSize);
+      });
+    };
+    drawStartBtn(0x3a1512, 0xd4af37, 3);
+
+    const btnText = this.add.text(btnX, btnY - 7, '출    두', {
+      fontSize: '28px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#fff7ed',
+      stroke: '#0c0a08',
+      strokeThickness: 5
+    }).setOrigin(0.5, 0.5);
+
+    const btnSub = this.add.text(btnX, btnY + 16, '―  出  頭  ·  게 임  시 작  ―', {
+      fontSize: '12px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#fbd38d',
+      stroke: '#0c0a08',
+      strokeThickness: 3
+    }).setOrigin(0.5, 0.5);
+
+    btnContainer.add([btnBg, btnText, btnSub]);
+
+    // 시작 버튼 유도 숨쉬기 트윈
+    const pulseTween = this.tweens.add({
+      targets: btnContainer,
+      scaleX: 1.03,
+      scaleY: 1.03,
+      duration: 900,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut'
+    });
+
+    const hitZone = this.add.zone(btnX, btnY, btnW, btnH).setOrigin(0.5, 0.5).setInteractive({ useHandCursor: true });
+    hitZone.on('pointerover', () => {
+      drawStartBtn(0x521d18, 0xffe082, 3.5);
+      btnText.setScale(1.05);
+      btnSub.setScale(1.05);
+    });
+    hitZone.on('pointerout', () => {
+      drawStartBtn(0x3a1512, 0xd4af37, 3);
+      btnText.setScale(1.0);
+      btnSub.setScale(1.0);
+    });
+    hitZone.on('pointerdown', () => {
+      hitZone.disableInteractive();
+      pulseTween.stop();
+      btnContainer.setScale(1);
+      btnContainer.setVisible(false); // 베기 파편 애니메이션으로 즉시 대체
+
+      // 버튼을 베는 일도양단 이펙트 발동 후 게임 시작
+      this.triggerButtonSlashEffect(btnX, btnY, btnW, btnH, '출두', () => {
+        this.startGameFromTitle();
+      });
+    });
+
+    this.titleContainer.add([btnContainer, hitZone]);
+
+    // 6) 하단 플레이 힌트 안내문
+    const hintText = this.add.text(cx, ARENA.y + 665, '화면을 터치 & 드래그하여 검기를 날리십시오', {
+      fontSize: '14px',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#94a3b8',
+      stroke: '#0c0a08',
+      strokeThickness: 3
+    }).setOrigin(0.5, 0.5);
+    this.titleContainer.add(hintText);
+  }
+
+  // 버튼을 베는 일도양단(一刀兩斷) 참격 이펙트 (출두 및 재출두 공용)
+  triggerButtonSlashEffect(bx, by, bw, bh, btnType, onComplete) {
+    const dy = 14;
+    const xL = bx - bw / 2;
+    const xR = bx + bw / 2;
+    const yT = by - bh / 2;
+    const yB = by + bh / 2;
+    const yCutL = by - dy;
+    const yCutR = by + dy;
+
+    // 1) 상단 절단 조각
+    const topPiece = this.add.graphics();
+    topPiece.setDepth(55);
+    topPiece.fillStyle(0x3a1512, 1);
+    topPiece.beginPath();
+    topPiece.moveTo(xL, yT);
+    topPiece.lineTo(xR, yT);
+    topPiece.lineTo(xR, yCutR);
+    topPiece.lineTo(xL, yCutL);
+    topPiece.closePath();
+    topPiece.fillPath();
+    topPiece.lineStyle(2, 0xd4af37, 1);
+    topPiece.strokePath();
+
+    // 2) 하단 절단 조각
+    const bottomPiece = this.add.graphics();
+    bottomPiece.setDepth(55);
+    bottomPiece.fillStyle(0x3a1512, 1);
+    bottomPiece.beginPath();
+    bottomPiece.moveTo(xL, yCutL);
+    bottomPiece.lineTo(xR, yCutR);
+    bottomPiece.lineTo(xR, yB);
+    bottomPiece.lineTo(xL, yB);
+    bottomPiece.closePath();
+    bottomPiece.fillPath();
+    bottomPiece.lineStyle(2, 0xd4af37, 1);
+    bottomPiece.strokePath();
+
+    // 3) 칼날 참격 섬광선 (순백색 + 진홍 검기)
+    const slashLine = this.add.graphics();
+    slashLine.setDepth(56);
+    slashLine.lineStyle(10, 0xff0044, 0.95);
+    slashLine.lineBetween(xL - 30, yCutL - 7, xR + 30, yCutR + 7);
+    slashLine.lineStyle(4, 0xffd700, 0.95);
+    slashLine.lineBetween(xL - 30, yCutL - 7, xR + 30, yCutR + 7);
+    slashLine.lineStyle(2, 0xffffff, 1);
+    slashLine.lineBetween(xL - 30, yCutL - 7, xR + 30, yCutR + 7);
+
+    this.tweens.add({
+      targets: slashLine,
+      alpha: 0,
+      duration: 180,
+      ease: 'Power2',
+      onComplete: () => slashLine.destroy()
+    });
+
+    // 4) 상/하단 조각 분리 이동 애니메이션
+    this.tweens.add({
+      targets: topPiece,
+      x: '-=16',
+      y: '-=12',
+      rotation: -0.10,
+      alpha: 0,
+      duration: 320,
+      ease: 'Cubic.easeOut',
+      onComplete: () => topPiece.destroy()
+    });
+
+    this.tweens.add({
+      targets: bottomPiece,
+      x: '+=16',
+      y: '+=12',
+      rotation: 0.10,
+      alpha: 0,
+      duration: 320,
+      ease: 'Cubic.easeOut',
+      onComplete: () => bottomPiece.destroy()
+    });
+
+    // 5) 매화 꽃잎 및 불꽃 파편 폭발
+    for (let i = 0; i < 14; i++) {
+      const petalKey = Phaser.Math.RND.pick(['petal_red', 'petal_pink', 'petal_white']);
+      const px = Phaser.Math.Between(xL, xR);
+      const py = Phaser.Math.Linear(yCutL, yCutR, (px - xL) / bw);
+      const petal = this.add.sprite(px, py, petalKey);
+      petal.setDepth(57);
+      petal.setScale(Phaser.Math.FloatBetween(0.8, 1.25));
+
+      const pAngle = (i % 2 === 0 ? -Math.PI / 2 : Math.PI / 2) + Phaser.Math.FloatBetween(-0.5, 0.5);
+      const dist = Phaser.Math.Between(35, 75);
+
+      this.tweens.add({
+        targets: petal,
+        x: px + Math.cos(pAngle) * dist,
+        y: py + Math.sin(pAngle) * dist,
+        rotation: Phaser.Math.FloatBetween(-3, 3),
+        alpha: 0,
+        scaleX: 0.3,
+        scaleY: 0.3,
+        duration: Phaser.Math.Between(350, 500),
+        ease: 'Cubic.easeOut',
+        onComplete: () => petal.destroy()
+      });
+    }
+
+    // 6) 화면 진동 및 스파크
+    this.cameras.main.shake(100, 0.010);
+    this.createImpactSpark(bx, by);
+
+    // 7) 잠시 후 콜백 실행 (게임 시작 또는 재시작)
+    this.time.delayedCall(360, () => {
+      if (onComplete) onComplete();
+    });
+  }
+
+  // 시작 화면에서 게임으로 본격 진입
+  startGameFromTitle() {
+    if (this.titlePetalTimer) {
+      this.titlePetalTimer.remove();
+      this.titlePetalTimer = null;
+    }
+
+    if (this.titleContainer) {
+      this.tweens.add({
+        targets: this.titleContainer,
+        alpha: 0,
+        duration: 250,
+        ease: 'Power2',
+        onComplete: () => {
+          if (this.titleContainer) {
+            this.titleContainer.destroy();
+            this.titleContainer = null;
+          }
+        }
+      });
+    }
+
+    // 상단 HUD 서서히 표시
+    this.setHudVisible(true);
+
+    // 초기 적 4마리 스폰 (등장 스케일 애니메이션)
+    this.spawnInitialEnemies();
+
+    // 조작 가능한 상태로 전환
+    this.time.delayedCall(300, () => {
+      this.turnState = 'PLAYER_INPUT';
+    });
+  }
+
+  // 매화 문양 체력 텍스처 생성 (오엽 매화 배지: 금도금&진홍 vs 흑니켈&흑백)
+  createPlumBlossomTextures() {
+    const configs = [
+      {
+        key: 'hp_plum_active',
+        petalFill: 0xc91834,
+        petalHi: 0xdf2b4c,
+        trimColor: 0xd4af37,
+        centerColor: 0xd4af37,
+        coreDot: 0x8c6d1f
+      },
+      {
+        key: 'hp_plum_lost',
+        petalFill: 0x2b2e35,
+        petalHi: 0x383c45,
+        trimColor: 0x555e6d,
+        centerColor: 0x3d4450,
+        coreDot: 0x1a1c22
+      }
+    ];
+
+    const size = 32;
+    const cx = 16;
+    const cy = 16;
+    const petR = 6.8;
+    const dist = 5.8;
+
+    configs.forEach(cfg => {
+      const g = this.make.graphics({ x: 0, y: 0, add: false });
+
+      // 1) 5개 둥근 꽃잎 (매화 특유의 둥근 끝과 회전 중첩)
+      for (let i = 0; i < 5; i++) {
+        const angle = -Math.PI / 2 + (i * 2 * Math.PI) / 5;
+        const px = cx + Math.cos(angle) * dist;
+        const py = cy + Math.sin(angle) * dist;
+
+        // 꽃잎 바탕색 채우기
+        g.fillStyle(cfg.petalFill, 1);
+        g.fillCircle(px, py, petR);
+
+        // 꽃잎 내부 미세 입체 하이라이트
+        g.fillStyle(cfg.petalHi, 0.7);
+        g.fillCircle(px, py, petR * 0.65);
+
+        // 금도금 / 흑니켈 테두리 선
+        g.lineStyle(1.5, cfg.trimColor, 1);
+        g.strokeCircle(px, py, petR);
+      }
+
+      // 2) 매화 중심 화심 (금빛 / 흑니켈 중심 매듭 및 꽃술)
+      g.fillStyle(cfg.centerColor, 1);
+      g.fillCircle(cx, cy, 4.0);
+
+      for (let i = 0; i < 5; i++) {
+        const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5 + 0.3;
+        const sx = cx + Math.cos(a) * 3.4;
+        const sy = cy + Math.sin(a) * 3.4;
+        g.fillStyle(cfg.centerColor, 1);
+        g.fillCircle(sx, sy, 1.6);
+      }
+
+      g.lineStyle(1, cfg.trimColor, 0.9);
+      g.strokeCircle(cx, cy, 4.0);
+
+      // 화심 중심 핵
+      g.fillStyle(cfg.coreDot, 1);
+      g.fillCircle(cx, cy, 1.8);
+
+      g.generateTexture(cfg.key, size, size);
+      g.destroy();
+    });
   }
 
   // 점수 갱신 헬퍼
@@ -289,6 +789,7 @@ class MainScene extends Phaser.Scene {
     enemy.body.useDamping = true;
     enemy.body.setDrag(0.80);
     enemy.isAlive = true;
+    enemy.hasHitPlayerThisTurn = false; // 이번 턴 플레이어 타격 여부 플래그 (동일 턴 중복 피격 방지)
 
     // 단계별 적/보스 확장을 위한 속성 정의
     enemy.enemyType = config.type || 'basic';
@@ -652,7 +1153,7 @@ class MainScene extends Phaser.Scene {
 
   setupInput() {
     this.input.on('pointerdown', (pointer) => {
-      if (this.turnState !== 'PLAYER_INPUT') return;
+      if (this.turnState !== 'PLAYER_INPUT' || this.isGameOver) return;
 
       const dist = Phaser.Math.Distance.Between(pointer.x, pointer.y, this.player.x, this.player.y);
       if (dist <= 48) {
@@ -661,7 +1162,7 @@ class MainScene extends Phaser.Scene {
     });
 
     this.input.on('pointermove', (pointer) => {
-      if (!this.isDragging || this.turnState !== 'PLAYER_INPUT') return;
+      if (!this.isDragging || this.turnState !== 'PLAYER_INPUT' || this.isGameOver) return;
 
       this.aimGraphics.clear();
 
@@ -697,7 +1198,7 @@ class MainScene extends Phaser.Scene {
     });
 
     this.input.on('pointerup', (pointer) => {
-      if (!this.isDragging || this.turnState !== 'PLAYER_INPUT') return;
+      if (!this.isDragging || this.turnState !== 'PLAYER_INPUT' || this.isGameOver) return;
       this.isDragging = false;
       this.aimGraphics.clear();
 
@@ -909,22 +1410,417 @@ class MainScene extends Phaser.Scene {
     });
   }
 
-  // 적 턴 중 적이 플레이어와 충돌(공격)했을 때의 피격 반응
+  // 적 턴 중 적이 플레이어와 충돌(공격)했을 때의 피격 반응 (동일 턴 적당 1회 피격 제한)
   handleEnemyAttackCollision(player, enemy) {
-    if (this.time.now - this.lastPlayerHitTime < 180) return;
+    if (this.isGameOver) return;
+    // 그 턴에 한번 피격당한 적에게는 또 피격당해서 체력이 줄어들지 않도록 중복 피격 방지
+    if (enemy.hasHitPlayerThisTurn) return;
+    enemy.hasHitPlayerThisTurn = true;
+
     this.lastPlayerHitTime = this.time.now;
     this.playerAttackedThisTurn = true;
 
     // 플레이어 피격 시각 피드백 (붉은 플래시 & 카메라 셰이크 & 충격 스파크)
     player.setTint(0xff4444);
     this.time.delayedCall(160, () => {
-      if (this.turnState === 'ENEMY_TURN') {
+      if (this.turnState === 'ENEMY_TURN' && !this.isGameOver) {
         player.clearTint();
       }
     });
 
-    this.cameras.main.shake(90, 0.007);
+    this.cameras.main.shake(110, 0.010);
     this.createImpactSpark((player.x + enemy.x) / 2, (player.y + enemy.y) / 2);
+
+    // 체력 1 감소 (맨 왼쪽부터 흑백으로 1개씩 전환)
+    this.damagePlayer(1);
+  }
+
+  // 플레이어 피격 및 체력 감소 처리 (맨 왼쪽부터 흑백 전환, 5개 모두 흑백 시 게임 오버)
+  damagePlayer(amount = 1) {
+    if (this.isGameOver || this.hp <= 0) return;
+
+    const prevHp = this.hp;
+    this.hp = Math.max(0, this.hp - amount);
+
+    // 맨 왼쪽부터 1개씩 흑백으로 변경 (5->4일 때 인덱스 0, 4->3일 때 인덱스 1 ...)
+    const targetIdx = this.maxHp - prevHp;
+    const blossom = this.hpBlossoms[targetIdx];
+    if (blossom) {
+      this.tweens.add({
+        targets: blossom,
+        scaleX: 1.18,
+        scaleY: 1.18,
+        duration: 120,
+        yoyo: true,
+        ease: 'Back.easeOut',
+        onYoyo: () => {
+          blossom.setTexture('hp_plum_lost');
+        }
+      });
+
+      // 흑백 전환 시 떨어지는 매화 잿빛 가루 연출
+      this.createLostBlossomAsh(blossom.x, blossom.y);
+    }
+
+    // 총 5개의 매화가 다 흑백으로 바뀐 경우 (체력 0) 게임 오버 처리
+    if (this.hp <= 0) {
+      this.time.delayedCall(240, () => {
+        this.triggerGameOver();
+      });
+    }
+  }
+
+  // 흑백 전환 시 떨어지는 매화 잿빛 가루 파티클
+  createLostBlossomAsh(x, y) {
+    const g = this.add.graphics();
+    g.setDepth(31);
+    const ashes = [];
+    for (let i = 0; i < 7; i++) {
+      const angle = Phaser.Math.FloatBetween(0, Math.PI * 2);
+      const speed = Phaser.Math.Between(15, 45);
+      ashes.push({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed + 18,
+        radius: Phaser.Math.FloatBetween(1.5, 2.6),
+        color: Phaser.Math.RND.pick([0x4a5568, 0x718096, 0x2d3748])
+      });
+    }
+
+    this.tweens.addCounter({
+      from: 0,
+      to: 1,
+      duration: 380,
+      onUpdate: (tween) => {
+        const t = tween.getValue();
+        g.clear();
+        ashes.forEach(p => {
+          g.fillStyle(p.color, (1 - t) * 0.95);
+          g.fillCircle(p.x + p.vx * t, p.y + p.vy * t, p.radius * (1 - t * 0.5));
+        });
+      },
+      onComplete: () => g.destroy()
+    });
+  }
+
+  // 게임 오버 처리 (모든 물리 정지 및 흑백 화면 적용 후 게임 오버 화면 호출)
+  triggerGameOver() {
+    if (this.isGameOver) return;
+    this.isGameOver = true;
+    this.turnState = 'GAME_OVER';
+
+    // 물리 완전 정지
+    this.player.setVelocity(0, 0);
+    this.enemies.getChildren().forEach(e => {
+      if (e.body) e.setVelocity(0, 0);
+    });
+
+    this.aimGraphics.clear();
+    this.isDragging = false;
+
+    // 흑백 화면 (Grayscale) 적용
+    if (this.cameras.main.postFX) {
+      try {
+        this.grayscaleFx = this.cameras.main.postFX.addColorMatrix();
+        this.grayscaleFx.grayscale(1);
+      } catch (e) {
+        console.warn('PostFX not available:', e);
+      }
+    }
+    this.player.setTint(0x777777);
+    this.enemies.getChildren().forEach(e => {
+      if (e.isAlive) e.setTint(0x777777);
+    });
+
+    this.showGameOverUI();
+  }
+
+  // 게임 오버 UI 연출 (수묵 암전, 패배 패널, 최종 점수, 최고 기록, 재출두 버튼)
+  showGameOverUI() {
+    const HIGH_SCORE_KEY = 'swordsling_highscore';
+    const oldBest = parseInt(localStorage.getItem(HIGH_SCORE_KEY), 10) || 0;
+    const isNewRecord = this.score > oldBest;
+    const finalBest = Math.max(oldBest, this.score);
+    if (isNewRecord) {
+      localStorage.setItem(HIGH_SCORE_KEY, this.score.toString());
+    }
+
+    const cx = ARENA.x + ARENA.width / 2;
+    const cy = ARENA.y + ARENA.height / 2;
+
+    this.gameOverContainer = this.add.container(0, 0);
+    this.gameOverContainer.setDepth(60);
+
+    // 1) 수묵 암전 오버레이
+    const overlay = this.add.graphics();
+    overlay.fillStyle(0x0c0a08, 0.85);
+    overlay.fillRect(ARENA.x, ARENA.y, ARENA.width, ARENA.height);
+    this.gameOverContainer.add(overlay);
+
+    // 2) 동양풍 옻칠 목재 패널
+    const panelW = 320;
+    const panelH = 340;
+    const panelX = cx - panelW / 2;
+    const panelY = cy - panelH / 2;
+
+    const panelBg = this.add.graphics();
+    // 목재 바탕
+    panelBg.fillStyle(0x19130e, 0.98);
+    panelBg.fillRect(panelX, panelY, panelW, panelH);
+
+    // 황동/금도금 외곽 테두리
+    panelBg.lineStyle(3, 0x9a7b3c, 1);
+    panelBg.strokeRect(panelX, panelY, panelW, panelH);
+
+    // 단청 주홍 안쪽 테두리
+    panelBg.lineStyle(1.5, 0x8f2d24, 0.9);
+    panelBg.strokeRect(panelX + 5, panelY + 5, panelW - 10, panelH - 10);
+
+    // 네 모서리 금구 장식
+    const cornerSize = 12;
+    const corners = [
+      [panelX, panelY],
+      [panelX + panelW, panelY],
+      [panelX, panelY + panelH],
+      [panelX + panelW, panelY + panelH]
+    ];
+    panelBg.fillStyle(0xd4af37, 1);
+    corners.forEach(([kx, ky]) => {
+      panelBg.fillRect(kx - cornerSize / 2, ky - cornerSize / 2, cornerSize, cornerSize);
+    });
+    panelBg.fillStyle(0x19130e, 1);
+    corners.forEach(([kx, ky]) => {
+      panelBg.fillCircle(kx, ky, 2);
+    });
+
+    this.gameOverContainer.add(panelBg);
+
+    // 3) 대형 한자 패배 타이틀
+    const titleHanja = this.add.text(cx, cy - 105, '敗  北', {
+      fontSize: '48px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#ff3344',
+      stroke: '#0c0a08',
+      strokeThickness: 6
+    }).setOrigin(0.5, 0.5);
+
+    const titleHangul = this.add.text(cx, cy - 65, '―  패  배  ―', {
+      fontSize: '16px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#cbd5e0',
+      stroke: '#0c0a08',
+      strokeThickness: 3
+    }).setOrigin(0.5, 0.5);
+
+    // 구분선
+    const divG = this.add.graphics();
+    divG.lineStyle(1.5, 0x5a4231, 0.8);
+    divG.lineBetween(cx - 100, cy - 42, cx + 100, cy - 42);
+
+    // 4) 최종 득점
+    const scoreLabel = this.add.text(cx, cy - 22, '최  종  득  점', {
+      fontSize: '15px',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#a0aec0',
+      stroke: '#0c0a08',
+      strokeThickness: 3
+    }).setOrigin(0.5, 0.5);
+
+    const scoreVal = this.add.text(cx, cy + 9, `${this.score.toLocaleString()} 점`, {
+      fontSize: '32px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#ffd700',
+      stroke: '#0c0a08',
+      strokeThickness: 5
+    }).setOrigin(0.5, 0.5);
+
+    // 5) 최고 기록
+    const bestVal = this.add.text(cx, cy + 50, `최고 기록 : ${finalBest.toLocaleString()} 점`, {
+      fontSize: '16px',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#e2e8f0',
+      stroke: '#0c0a08',
+      strokeThickness: 3
+    }).setOrigin(0.5, 0.5);
+
+    this.gameOverContainer.add([titleHanja, titleHangul, divG, scoreLabel, scoreVal, bestVal]);
+
+    if (isNewRecord && this.score > 0) {
+      const newRec = this.add.text(cx, cy + 74, '★  최 고  기 록  경 신 !  ★', {
+        fontSize: '15px',
+        fontStyle: 'bold',
+        fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+        fill: '#ff4d79',
+        stroke: '#0c0a08',
+        strokeThickness: 4
+      }).setOrigin(0.5, 0.5);
+
+      this.tweens.add({
+        targets: newRec,
+        scaleX: 1.08,
+        scaleY: 1.08,
+        duration: 400,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut'
+      });
+      this.gameOverContainer.add(newRec);
+    }
+
+    // 6) 재출두(再出頭) 버튼
+    const btnY = cy + 118;
+    const btnW = 180;
+    const btnH = 50;
+
+    const btnContainer = this.add.container(0, 0);
+    const btnBg = this.add.graphics();
+    const drawBtn = (bgColor, strokeColor, strokeWidth = 2.5) => {
+      btnBg.clear();
+      btnBg.fillStyle(bgColor, 1);
+      btnBg.fillRect(cx - btnW / 2, btnY - btnH / 2, btnW, btnH);
+      btnBg.lineStyle(strokeWidth, strokeColor, 1);
+      btnBg.strokeRect(cx - btnW / 2, btnY - btnH / 2, btnW, btnH);
+      btnBg.lineStyle(1, 0x8f2d24, 0.8);
+      btnBg.strokeRect(cx - btnW / 2 + 3, btnY - btnH / 2 + 3, btnW - 6, btnH - 6);
+
+      const cSize = 9;
+      const bCorners = [
+        [cx - btnW / 2, btnY - btnH / 2],
+        [cx + btnW / 2, btnY - btnH / 2],
+        [cx - btnW / 2, btnY + btnH / 2],
+        [cx + btnW / 2, btnY + btnH / 2]
+      ];
+      btnBg.fillStyle(0xd4af37, 1);
+      bCorners.forEach(([kx, ky]) => {
+        btnBg.fillRect(kx - cSize / 2, ky - cSize / 2, cSize, cSize);
+      });
+    };
+    drawBtn(0x2e1a12, 0xd4af37, 2.5);
+
+    const btnText = this.add.text(cx, btnY - 7, '재    출    두', {
+      fontSize: '22px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#fef3c7',
+      stroke: '#0c0a08',
+      strokeThickness: 5
+    }).setOrigin(0.5, 0.5);
+
+    const btnSub = this.add.text(cx, btnY + 14, '―  再  出  頭  ·  다 시  도 전  ―', {
+      fontSize: '11px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: '#fbd38d',
+      stroke: '#0c0a08',
+      strokeThickness: 3
+    }).setOrigin(0.5, 0.5);
+
+    btnContainer.add([btnBg, btnText, btnSub]);
+
+    const hitZone = this.add.zone(cx, btnY, btnW, btnH).setOrigin(0.5, 0.5).setInteractive({ useHandCursor: true });
+    hitZone.on('pointerover', () => {
+      drawBtn(0x4a2a1c, 0xffe082, 3);
+      btnText.setScale(1.05);
+      btnSub.setScale(1.05);
+    });
+    hitZone.on('pointerout', () => {
+      drawBtn(0x2e1a12, 0xd4af37, 2.5);
+      btnText.setScale(1.0);
+      btnSub.setScale(1.0);
+    });
+    hitZone.on('pointerdown', () => {
+      hitZone.disableInteractive();
+      btnContainer.setVisible(false);
+
+      // 재출두 버튼을 베는 일도양단 이펙트 후 흑백 해제 및 재시작
+      this.triggerButtonSlashEffect(cx, btnY, btnW, btnH, '재출두', () => {
+        // 흑백 효과 해제
+        if (this.grayscaleFx) {
+          try {
+            this.cameras.main.postFX.remove(this.grayscaleFx);
+          } catch (e) {}
+          this.grayscaleFx = null;
+        }
+        this.player.clearTint();
+        this.restartGame();
+      });
+    });
+
+    this.gameOverContainer.add([btnContainer, hitZone]);
+
+    // 팝업 부드러운 페이드인
+    this.gameOverContainer.setAlpha(0);
+    this.tweens.add({
+      targets: this.gameOverContainer,
+      alpha: 1,
+      duration: 250,
+      ease: 'Power2'
+    });
+  }
+
+  // 게임 재시작 (상태, 플레이어, 체력 매화, 적 완전 초기화)
+  restartGame() {
+    if (this.gameOverContainer) {
+      this.gameOverContainer.destroy();
+      this.gameOverContainer = null;
+    }
+
+    // 흑백 효과 완전 해제
+    if (this.grayscaleFx) {
+      try {
+        this.cameras.main.postFX.remove(this.grayscaleFx);
+      } catch (e) {}
+      this.grayscaleFx = null;
+    }
+
+    this.isGameOver = false;
+    this.hp = this.maxHp;
+    this.score = 0;
+    this.scoreText.setText('0');
+    this.turnComboCount = 0;
+    this.updateComboHUD();
+
+    // 매화 5개 모두 활성화(선홍/금도금) 복구
+    this.hpBlossoms.forEach(b => {
+      b.setTexture('hp_plum_active');
+      b.setScale(0.82);
+      b.setAlpha(1);
+    });
+    this.setHudVisible(true);
+
+    // 플레이어 중앙 배치 및 물리 초기화
+    const playerStartX = ARENA.x + ARENA.width / 2;
+    const playerStartY = ARENA.y + ARENA.height / 2;
+    this.player.setPosition(playerStartX, playerStartY);
+    this.player.setVelocity(0, 0);
+    this.player.setRotation(0);
+    this.player.clearTint();
+    this.player.body.setDrag(0.85);
+
+    this.swordContainer.setPosition(playerStartX, playerStartY);
+    this.swordContainer.setRotation(0);
+    this.scabbard.setAlpha(1);
+    this.blade.setVisible(false);
+    this.blade.clearTint();
+
+    // 기존 적 완전 소멸 및 초기 4마리 스폰
+    this.enemies.getChildren().forEach(e => {
+      if (e.swordContainer) e.swordContainer.destroy();
+    });
+    this.enemies.clear(true, true);
+    this.spawnInitialEnemies();
+
+    this.turnState = 'PLAYER_INPUT';
+    this.enemyTurnLaunched = false;
+    this.enemyTurnSettling = false;
+    this.playerAttackedThisTurn = false;
+    this.isDragging = false;
+    this.isSlashing = false;
+    this.isHitStopping = false;
   }
 
   // 피격 충격 스파크 이펙트
@@ -1278,6 +2174,7 @@ class MainScene extends Phaser.Scene {
 
   // 적 턴 시작
   startEnemyTurn() {
+    if (this.isGameOver) return;
     this.player.body.setDrag(0.85);
     this.playerAttackedThisTurn = false;
     this.enemyTurnLaunched = false;
@@ -1285,19 +2182,24 @@ class MainScene extends Phaser.Scene {
 
     const livingEnemies = this.enemies.getChildren().filter(e => e.isAlive);
 
+    // 이번 턴 적들의 플레이어 피격 상태 초기화 (동일 턴 적당 1회 피격 제한)
+    livingEnemies.forEach(e => {
+      e.hasHitPlayerThisTurn = false;
+      if (e.body) e.body.setDrag(0.85);
+    });
+
     if (livingEnemies.length === 0) {
       this.time.delayedCall(300, () => {
-        this.spawnNewEnemiesAndStartPlayerTurn();
+        if (!this.isGameOver) {
+          this.spawnNewEnemiesAndStartPlayerTurn();
+        }
       });
       return;
     }
 
-    livingEnemies.forEach(e => {
-      if (e.body) e.body.setDrag(0.85);
-    });
-
     // 250ms 기모으기 후 적 일제 돌진
     this.time.delayedCall(250, () => {
+      if (this.isGameOver) return;
       this.enemyTurnLaunched = true;
       this.enemyLaunchTime = this.time.now;
 
@@ -1354,6 +2256,7 @@ class MainScene extends Phaser.Scene {
 
   // 적들과 캐릭터가 전부 정지한 후 적과 캐릭터 위치를 고려해 새 적 생성 및 플레이어 턴 전환
   spawnNewEnemiesAndStartPlayerTurn() {
+    if (this.isGameOver) return;
     this.turnState = 'RESPAWN';
     this.turnComboCount = 0;
     this.updateComboHUD();
@@ -1381,7 +2284,9 @@ class MainScene extends Phaser.Scene {
 
     // 새 적 생성 완료 후(스케일 등장 250ms) 캐릭터 턴으로 변경하여 공격 가능 상태로 전환
     this.time.delayedCall(280, () => {
-      this.turnState = 'PLAYER_INPUT';
+      if (!this.isGameOver) {
+        this.turnState = 'PLAYER_INPUT';
+      }
     });
   }
 
@@ -1877,7 +2782,11 @@ class MainScene extends Phaser.Scene {
   }
 
   update() {
+    if (this.isGameOver) return;
+
     this.swordContainer.setPosition(this.player.x, this.player.y);
+
+    if (this.turnState === 'TITLE') return;
 
     if (this.turnState === 'PLAYER_MOVING') {
       const speed = this.player.body.velocity.length();
@@ -1955,7 +2864,9 @@ class MainScene extends Phaser.Scene {
 
           // 2. 적과 캐릭터가 전부 정지한 후 적과 캐릭터 위치를 고려해 새 적 생성 및 3. 캐릭터 턴으로 변경
           this.time.delayedCall(160, () => {
-            this.spawnNewEnemiesAndStartPlayerTurn();
+            if (!this.isGameOver) {
+              this.spawnNewEnemiesAndStartPlayerTurn();
+            }
           });
         }
       }
@@ -2008,4 +2919,12 @@ const config = {
   scene: [MainScene]
 };
 
-const game = new Phaser.Game(config);
+window.SwordSlingBootReady.then((sdkBoot) => {
+  if (!sdkBoot) {
+    new Phaser.Game(config);
+    return;
+  }
+
+  window.SwordSlingBoot = sdkBoot;
+  sdkBoot.start(() => new Phaser.Game(config));
+});

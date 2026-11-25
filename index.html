@@ -23,11 +23,77 @@
       box-shadow: 0 0 20px rgba(0, 0, 0, 0.8);
     }
   </style>
-  <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+  <script type="module">
+    window.SwordSlingBootReady = (async () => {
+      try {
+        const { createSDK } = await import("https://h5sdk.onestore.net/lib/v1.2.0/onestore-h5-sdk.min.js");
+        const sdk = createSDK();
+        let scene = null;
+        let gameStarted = false;
+        let isPaused = false;
+        let ringerSilent;
+
+        function pauseGame() {
+          isPaused = true;
+          if (!scene) return;
+          scene.input.enabled = false;
+          scene.sound.pauseAll();
+          scene.scene.pause();
+        }
+
+        function resumeGame(event) {
+          isPaused = false;
+          if (typeof event?.ringerSilent === 'boolean') ringerSilent = event.ringerSilent;
+          if (!scene || !gameStarted) return;
+          if (typeof ringerSilent === 'boolean') scene.sound.mute = ringerSilent;
+          scene.sound.resumeAll();
+          scene.input.enabled = true;
+          scene.scene.resume();
+        }
+
+        sdk.on('pause', pauseGame);
+        sdk.on('resume', resumeGame);
+
+        const info = await sdk.initializeAsync();
+        if (info.err) return null;
+        if (typeof ringerSilent !== 'boolean' && typeof info.ringerSilent === 'boolean') {
+          ringerSilent = info.ringerSilent;
+        }
+
+        return {
+          start(createGame) {
+            sdk.setLoadingProgress(0);
+            createGame();
+          },
+          gameReady(gameScene) {
+            scene = gameScene;
+            if (typeof ringerSilent === 'boolean') scene.sound.mute = ringerSilent;
+            scene.input.enabled = false;
+            scene.sound.pauseAll();
+            scene.scene.pause();
+            sdk.setLoadingProgress(100);
+            sdk.startGameAsync()
+              .then(() => {
+                gameStarted = true;
+                if (!isPaused) resumeGame({});
+              })
+              .catch((error) => {
+                console.error('startGameAsync failed', error.reason, error.message);
+                gameStarted = true;
+                if (!isPaused) resumeGame({});
+              });
+          }
+        };
+      } catch (error) {
+        return null;
+      }
+    })();
+  </script>
+  <script defer src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
 </head>
 <body>
   <div id="game-container"></div>
-  <script src="js/main.js"></script>
+  <script defer src="js/main.js"></script>
 </body>
 </html>
 
