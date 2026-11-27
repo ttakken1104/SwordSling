@@ -38,7 +38,23 @@ class MainScene extends Phaser.Scene {
     super('MainScene');
   }
 
+  preload() {
+    this.load.audio('introMusic', 'assets/audio/Petals_on_the_Blade.mp3');
+    this.load.audio('gameMusic', 'assets/audio/Cold_Willow.mp3');
+    this.load.audio('gameOverMusic', 'assets/audio/Petals_On_The_Cold_Ground.mp3');
+    this.load.on('progress', progress => {
+      if (window.SwordSlingBoot) {
+        window.SwordSlingBoot.setLoadingProgress(Math.floor(progress * 100));
+      }
+    });
+  }
+
   create() {
+    this.introMusic = this.sound.add('introMusic', { loop: true });
+    this.gameMusic = this.sound.add('gameMusic', { loop: true });
+    this.gameOverMusic = this.sound.add('gameOverMusic', { loop: true });
+    this.introMusic.play();
+
     // 1. 물리 월드 경계 설정 (아레나 내부)
     this.physics.world.setBounds(ARENA.x, ARENA.y, ARENA.width, ARENA.height);
 
@@ -99,6 +115,7 @@ class MainScene extends Phaser.Scene {
     this.createEnemyHwandoTextures();
     this.createPetalTextures();
     this.createPlumBlossomTextures();
+    this.createItemTextures();
 
     // 8. 플레이어 생성 및 물리 설정 (맵 정중앙 배치)
     const playerStartX = ARENA.x + ARENA.width / 2;
@@ -106,9 +123,9 @@ class MainScene extends Phaser.Scene {
     this.player = this.physics.add.sprite(playerStartX, playerStartY, 'player');
     this.player.setCircle(20, 6, 6);
     this.player.setCollideWorldBounds(true);
-    this.player.setBounce(0.7);
+    this.player.setBounce(1);
     this.player.body.useDamping = true;
-    this.player.body.setDrag(0.85);
+    this.player.body.setDrag(0.50); // 감쇠 모드에서 시간 보정 후 속도에 곱해지는 유지 계수
 
     // 9. 플레이어 환도 컨테이너 (우측 허리춤 패용)
     this.swordContainer = this.add.container(playerStartX, playerStartY);
@@ -126,22 +143,32 @@ class MainScene extends Phaser.Scene {
     // 10. 적 관리 그룹 생성
     this.enemies = this.physics.add.group();
 
-    // 11. 충돌 처리 등록 (충돌 시 즉시 처치 & 핀볼 연속 타격)
-    this.physics.add.collider(this.player, this.enemies, this.handleCombatCollision, null, this);
+    // 11. 충돌 처리 등록 (물리 반응 전 속도 저장 후 처치 & 핀볼 연속 타격)
+    this.physics.add.collider(this.player, this.enemies, this.handleCombatCollision, this.capturePlayerImpactSpeed, this);
 
-    // 검기 이펙트 레이어
+    // 바닥 아이템 그룹 및 플레이어 획득 판정 등록
+    this.fieldItems = this.physics.add.group();
+    this.physics.add.overlap(this.player, this.fieldItems, this.handleItemPickup, null, this);
+
+    // 검기 이펙트 및 바람 방어막 레이어
     this.slashGraphics = this.add.graphics();
     this.slashGraphics.setDepth(15);
+    this.windShieldGraphics = this.add.graphics();
+    this.windShieldGraphics.setDepth(12);
 
     // 점수, 연참, 체력, 게임 오버, 타이틀 상태 변수
     this.score = 0;
     this.turnComboCount = 0; // 한 턴 내 연속 처치 연참 카운트
+    this.turnComboBonusGranted = false; // 5연참 체력 1개 리필 턴당 1회 제한
+    this.hasWindShield = false; // 1회 피격 방어 초록색 바람 방어막
+    this.windShieldAngle = 0;
     this.maxHp = 5;
     this.hp = 5;
     this.isGameOver = false;
     this.hpBlossoms = [];
     this.gameOverContainer = null;
     this.grayscaleFx = null;
+    this.uiCamera = null;
     this.titleContainer = null;
     this.titlePetalTimer = null;
     this.turnState = 'TITLE'; // 'TITLE' | 'PLAYER_INPUT' | 'PLAYER_MOVING' | 'ENEMY_TURN' | 'RESPAWN' | 'GAME_OVER'
@@ -152,10 +179,11 @@ class MainScene extends Phaser.Scene {
     this.enemyTurnSettling = false;
     this.enemyLaunchTime = 0;
     this.isHitStopping = false;
+    this.preImpact = null;
     this.isDragging = false;
     this.isSlashing = false;
     this.maxDragDistance = 120;
-    this.maxSpeed = 880;
+    this.maxSpeed = 800;
 
     // 조준선 그래픽스
     this.aimGraphics = this.add.graphics();
@@ -582,6 +610,9 @@ class MainScene extends Phaser.Scene {
 
   // 시작 화면에서 게임으로 본격 진입
   startGameFromTitle() {
+    this.introMusic.stop();
+    this.gameMusic.play();
+
     if (this.titlePetalTimer) {
       this.titlePetalTimer.remove();
       this.titlePetalTimer = null;
@@ -608,9 +639,10 @@ class MainScene extends Phaser.Scene {
     // 초기 적 4마리 스폰 (등장 스케일 애니메이션)
     this.spawnInitialEnemies();
 
-    // 조작 가능한 상태로 전환
+    // 조작 가능한 상태로 전환 및 첫 턴 아이템 스폰 체크
     this.time.delayedCall(300, () => {
       this.turnState = 'PLAYER_INPUT';
+      this.trySpawnTurnItem();
     });
   }
 
@@ -685,6 +717,113 @@ class MainScene extends Phaser.Scene {
       g.generateTexture(cfg.key, size, size);
       g.destroy();
     });
+  }
+
+  // 바닥 드롭 아이템 3종 텍스처 생성 (직경 32px 원형: 캐릭터/적보다 약간 작은 크기)
+  createItemTextures() {
+    const size = 32;
+    const cx = 16;
+    const cy = 16;
+
+    // 1. 체력 1 리필 아이템 (매화 아이콘 모양: 연지빛/금빛 바탕 + 5엽 매화)
+    {
+      const g = this.make.graphics({ x: 0, y: 0, add: false });
+      // 외곽 금도금 림
+      g.fillStyle(0xd4af37, 1);
+      g.fillCircle(cx, cy, 14.5);
+      // 내부 짙은 연지빛 바탕
+      g.fillStyle(0x2d0c15, 1);
+      g.fillCircle(cx, cy, 12.8);
+
+      // 5엽 매화 꽃잎
+      const petR = 4.2;
+      const petDist = 3.6;
+      for (let i = 0; i < 5; i++) {
+        const ang = -Math.PI / 2 + (i * 2 * Math.PI) / 5;
+        const px = cx + Math.cos(ang) * petDist;
+        const py = cy + Math.sin(ang) * petDist;
+        g.fillStyle(0xff2a55, 1);
+        g.fillCircle(px, py, petR);
+        g.fillStyle(0xff8da1, 0.7);
+        g.fillCircle(px, py, petR * 0.55);
+        g.lineStyle(1, 0xffd700, 0.85);
+        g.strokeCircle(px, py, petR);
+      }
+
+      // 중심 금빛 화심
+      g.fillStyle(0xffe082, 1);
+      g.fillCircle(cx, cy, 2.4);
+      g.fillStyle(0xd4af37, 1);
+      g.fillCircle(cx, cy, 1.2);
+
+      g.generateTexture('item_heal', size, size);
+      g.destroy();
+    }
+
+    // 2. 화면 적 전체 처치 아이템 (검 모양 아이콘 + 매화 이펙트)
+    {
+      const g = this.make.graphics({ x: 0, y: 0, add: false });
+      // 외곽 금도금 림
+      g.fillStyle(0xd4af37, 1);
+      g.fillCircle(cx, cy, 14.5);
+      // 내부 흑요석 바탕
+      g.fillStyle(0x18080f, 1);
+      g.fillCircle(cx, cy, 12.8);
+
+      // 대각선 환도 (좌하단 -> 우상단)
+      // 칼자루
+      g.lineStyle(2.8, 0x4a1d24, 1);
+      g.lineBetween(7, 25, 10, 22);
+      // 금빛 코등이
+      g.fillStyle(0xd4af37, 1);
+      g.fillCircle(11, 21, 2.4);
+      // 은빛 칼날
+      g.lineStyle(2.8, 0xe2e8f0, 1);
+      g.lineBetween(12, 20, 24, 8);
+      g.lineStyle(1.2, 0xffffff, 1);
+      g.lineBetween(12, 20, 25, 7);
+
+      // 흩날리는 매화 꽃잎 2점
+      g.fillStyle(0xff2a55, 0.95);
+      g.fillCircle(20, 21, 2.2);
+      g.fillCircle(10, 10, 1.8);
+
+      g.generateTexture('item_nuke', size, size);
+      g.destroy();
+    }
+
+    // 3. 이번 턴 1회 방어막 아이템 (감싸는 바람 이펙트 모양: 비취/에메랄드 회오리)
+    {
+      const g = this.make.graphics({ x: 0, y: 0, add: false });
+      // 외곽 에메랄드 림
+      g.fillStyle(0x34d399, 1);
+      g.fillCircle(cx, cy, 14.5);
+      // 내부 깊은 청록빛 바탕
+      g.fillStyle(0x064e3b, 1);
+      g.fillCircle(cx, cy, 12.8);
+
+      // 감싸는 비취색 바람 호 3가닥
+      for (let i = 0; i < 3; i++) {
+        const startAng = (i * Math.PI * 2) / 3;
+        const endAng = startAng + Math.PI * 0.46;
+        g.lineStyle(2.4, 0x6ee7b7, 0.95);
+        g.beginPath();
+        g.arc(cx, cy, 7.8, startAng, endAng, false);
+        g.strokePath();
+
+        g.lineStyle(1.2, 0xa7f3d0, 1);
+        g.beginPath();
+        g.arc(cx, cy, 5.2, startAng + 0.2, endAng + 0.1, false);
+        g.strokePath();
+      }
+
+      // 중심 바람 기운 핵
+      g.fillStyle(0xecfdf5, 0.9);
+      g.fillCircle(cx, cy, 1.8);
+
+      g.generateTexture('item_shield', size, size);
+      g.destroy();
+    }
   }
 
   // 점수 갱신 헬퍼
@@ -1213,10 +1352,11 @@ class MainScene extends Phaser.Scene {
 
         // 발사 시 연참 리셋 및 정상 마찰력 설정
         this.turnComboCount = 0;
+        this.turnComboBonusGranted = false;
         this.updateComboHUD();
         this.player.clearTint();
         this.blade.clearTint();
-        this.player.body.setDrag(0.85);
+        this.player.body.setDrag(0.50);
 
         this.player.setRotation(launchAngle);
         this.player.setVelocity(
@@ -1226,6 +1366,24 @@ class MainScene extends Phaser.Scene {
         this.turnState = 'PLAYER_MOVING';
       }
     });
+  }
+
+  capturePlayerImpactSpeed(player, enemy) {
+    if (this.turnState === 'PLAYER_MOVING') {
+      const normalX = player.body.center.x - enemy.body.center.x;
+      const normalY = player.body.center.y - enemy.body.center.y;
+      const normalLength = Math.hypot(normalX, normalY);
+      this.preImpact = {
+        speed: player.body.velocity.length(),
+        velocityX: player.body.velocity.x,
+        velocityY: player.body.velocity.y,
+        enemyVelocityX: enemy.body.velocity.x,
+        enemyVelocityY: enemy.body.velocity.y,
+        normalX: normalLength > 0 ? normalX / normalLength : 0,
+        normalY: normalLength > 0 ? normalY / normalLength : 0
+      };
+    }
+    return true;
   }
 
   // 물리 충돌 이벤트 핸들러 (턴 상태에 따라 플레이어 공격 또는 적 피격 분기)
@@ -1251,8 +1409,18 @@ class MainScene extends Phaser.Scene {
       // 1단계: 기검(起劍) - 전방 부채꼴(반경 95px, 호 75도) 또는 충격점 근접(52px)
       return (distP <= 95 + bodyMargin && angDiff <= Math.PI * 0.42) || (distI <= 52 + bodyMargin);
     } else if (tier === 2) {
-      // 2단계: 쾌검(快劍) - X자 교차 및 나비 날개(반경 112px, 호 85도) 또는 충격점 근접(65px)
-      return (distP <= 112 + bodyMargin && angDiff <= Math.PI * 0.48) || (distI <= 65 + bodyMargin);
+      // 2단계: 쾌검(快劍) - 캐릭터 중심 X자 두 검로 또는 충격점 근접(65px)
+      const dx = otherEnemy.x - player.x;
+      const dy = otherEnemy.y - player.y;
+      const slashLength = 112 + bodyMargin;
+      const slashWidth = 24 + bodyMargin;
+      const crossAngles = [hitAngle - Math.PI / 4, hitAngle + Math.PI / 4];
+      const crossed = crossAngles.some(angle => {
+        const along = Math.abs(dx * Math.cos(angle) + dy * Math.sin(angle));
+        const across = Math.abs(-dx * Math.sin(angle) + dy * Math.cos(angle));
+        return along <= slashLength && across <= slashWidth;
+      });
+      return crossed || (distI <= 65 + bodyMargin);
     } else if (tier === 3) {
       // 3단계: 중검(重劍) - 3중 부채꼴 파동(반경 135px, 호 95도) 또는 충격점 근접(78px)
       return (distP <= 135 + bodyMargin && angDiff <= Math.PI * 0.52) || (distI <= 78 + bodyMargin);
@@ -1268,9 +1436,11 @@ class MainScene extends Phaser.Scene {
       return (distP <= 160 + bodyMargin) || (perpDist <= 45 && alongDist <= 145) || (distI <= 95 + bodyMargin);
     } else {
       // 6단계: 극의(極意) [24초식 매화만리향] - 전장 전역 천지개벽 진공 만리참 (초광역 전멸)
-      const dx = Math.abs(otherEnemy.x - directEnemy.x);
-      const dy = Math.abs(otherEnemy.y - directEnemy.y);
-      return (distP <= 220 + bodyMargin) || (dx <= 55 || dy <= 55) || (distI <= 130 + bodyMargin);
+      const dx = otherEnemy.x - directEnemy.x;
+      const dy = otherEnemy.y - directEnemy.y;
+      const crossX = Math.abs(dx * Math.cos(hitAngle) + dy * Math.sin(hitAngle));
+      const crossY = Math.abs(-dx * Math.sin(hitAngle) + dy * Math.cos(hitAngle));
+      return (distP <= 220 + bodyMargin) || (crossX <= 55 + bodyMargin || crossY <= 55 + bodyMargin) || (distI <= 130 + bodyMargin);
     }
   }
 
@@ -1279,8 +1449,23 @@ class MainScene extends Phaser.Scene {
     if (!directEnemy.isAlive) return;
 
     // 1. 충돌 전 플레이어 속도 및 반사 각도 측정
-    const prevSpeed = player.body.velocity.length();
-    const bounceAngle = Math.atan2(player.body.velocity.y, player.body.velocity.x);
+    const impact = this.preImpact;
+    const prevSpeed = impact ? impact.speed : player.body.velocity.length();
+    this.preImpact = null;
+    let bounceAngle = Math.atan2(player.body.velocity.y, player.body.velocity.x);
+    if (impact && (impact.normalX !== 0 || impact.normalY !== 0)) {
+      const relativeVX = impact.velocityX - impact.enemyVelocityX;
+      const relativeVY = impact.velocityY - impact.enemyVelocityY;
+      const normalSpeed = relativeVX * impact.normalX + relativeVY * impact.normalY;
+      if (normalSpeed < 0) {
+        const restitution = player.body.bounce.x;
+        const reflectedVX = impact.enemyVelocityX + relativeVX - (1 + restitution) * normalSpeed * impact.normalX;
+        const reflectedVY = impact.enemyVelocityY + relativeVY - (1 + restitution) * normalSpeed * impact.normalY;
+        if (Math.hypot(reflectedVX, reflectedVY) > 0.001) {
+          bounceAngle = Math.atan2(reflectedVY, reflectedVX);
+        }
+      }
+    }
     const hitAngle = Phaser.Math.Angle.Between(player.x, player.y, directEnemy.x, directEnemy.y);
 
     // 2. 현재 연참 기준 발동될 참격 경지(Tier 1~6) 계산
@@ -1316,6 +1501,15 @@ class MainScene extends Phaser.Scene {
     this.turnComboCount += killCount;
     this.updateComboHUD();
 
+    // 5연참 이상 시 1체력(목숨) 리필 (한 칸이라도 소모된 경우 리필, 만충 시 만충 안내)
+    if (this.turnComboCount >= 5 && !this.turnComboBonusGranted) {
+      this.turnComboBonusGranted = true;
+      const healed = this.healPlayer(1, '5연참 달성');
+      if (!healed) {
+        this.showFloatNotice(player.x, player.y - 36, '5연참 달성 (기운 만충)', '#e6c875', 800);
+      }
+    }
+
     // 6. 새로운 최종 콤보 수 기준 참격 경지(Tier 1~6) 및 히트스톱 결정
     const finalTier = this.turnComboCount >= 24 ? 6 :
                       this.turnComboCount >= 17 ? 5 :
@@ -1330,16 +1524,12 @@ class MainScene extends Phaser.Scene {
     else if (finalTier === 3) hitstopDuration = 145;
     else if (finalTier === 2) hitstopDuration = 125;
 
-    // 7. 가속 배율 계산
-    let speedMult = 0.96;
-    if (this.turnComboCount === 2) {
-      speedMult = 1.15;
-    } else if (this.turnComboCount === 3) {
-      speedMult = 1.30;
-    } else if (this.turnComboCount >= 4) {
-      speedMult = 1.45 + (this.turnComboCount - 4) * 0.12;
-    }
-    const boostedSpeed = Math.min(Math.max(prevSpeed, 450) * speedMult, 1250);
+    // 7. 현재 속도에 콤보 누적 가산을 더한 뒤 콤보 배율 적용
+    const comboSpeedMultiplier = 1 + Math.min(this.turnComboCount * 0.01, 0.15);
+    const comboSpeedBonus = 6 * killCount * comboSpeedMultiplier;
+    const boostedSpeed = Math.min(prevSpeed + comboSpeedBonus, 1250);
+    const comboDrag = Math.max(0.35, 0.50 - this.turnComboCount * 0.002);
+    player.body.setDrag(comboDrag);
 
     // 8. 히트스톱 발동
     this.isHitStopping = true;
@@ -1367,7 +1557,7 @@ class MainScene extends Phaser.Scene {
       this.isHitStopping = false;
       player.setVelocity(Math.cos(bounceAngle) * boostedSpeed, Math.sin(bounceAngle) * boostedSpeed);
 
-      // 필드 전멸 검사: 처치 수에 따른 사자성어 표기 & 급제동
+      // 필드 전멸 검사: 처치 수에 따른 사자성어 표기 & 초고속 급제동
       const livingEnemies = this.enemies.getChildren().filter(e => e.isAlive);
       if (livingEnemies.length === 0) {
         this.player.body.setDrag(0.50);
@@ -1417,6 +1607,20 @@ class MainScene extends Phaser.Scene {
     if (enemy.hasHitPlayerThisTurn) return;
     enemy.hasHitPlayerThisTurn = true;
 
+    // 1) 적의 청염 발도 베기 공격 이펙트 발동
+    this.triggerEnemySlash(enemy, player);
+
+    // 1회 방어막(감싸는 바람 이펙트) 보유 시 체력 감소 완전 방어 및 방어막 파열
+    if (this.hasWindShield) {
+      this.hasWindShield = false;
+      if (this.windShieldGraphics) this.windShieldGraphics.clear();
+      this.createWindShieldBreakEffect(player.x, player.y);
+      this.cameras.main.shake(80, 0.007);
+      this.createImpactSpark((player.x + enemy.x) / 2, (player.y + enemy.y) / 2);
+      this.showFloatNotice(player.x, player.y - 36, '바람 방어! (피격 무효)', '#34d399', 850);
+      return; // 체력 감소 없이 안전하게 방어!
+    }
+
     this.lastPlayerHitTime = this.time.now;
     this.playerAttackedThisTurn = true;
 
@@ -1433,6 +1637,98 @@ class MainScene extends Phaser.Scene {
 
     // 체력 1 감소 (맨 왼쪽부터 흑백으로 1개씩 전환)
     this.damagePlayer(1);
+  }
+
+  // 적의 청염 발도 베기 공격 이펙트 (코발트 블루 참격호, 사선 절단선, 비산 파편)
+  triggerEnemySlash(enemy, player) {
+    const slashAngle = Phaser.Math.Angle.Between(enemy.x, enemy.y, player.x, player.y);
+    const hitX = (enemy.x + player.x) / 2;
+    const hitY = (enemy.y + player.y) / 2;
+
+    // 1) 적 환도 찌르기 발도 모션
+    if (enemy.swordContainer) {
+      this.tweens.add({
+        targets: enemy.swordContainer,
+        x: enemy.swordContainer.x + Math.cos(slashAngle) * 16,
+        y: enemy.swordContainer.y + Math.sin(slashAngle) * 16,
+        duration: 90,
+        yoyo: true,
+        ease: 'Cubic.easeOut'
+      });
+    }
+
+    // 2) 플레이어를 가로지르는 서슬 퍼런 청염 참격호 및 절단선
+    const slash = this.add.graphics().setDepth(22);
+    slash.setPosition(hitX, hitY);
+
+    const len = 52;
+    const perpAngle = slashAngle + Math.PI / 2;
+    const pCos = Math.cos(perpAngle);
+    const pSin = Math.sin(perpAngle);
+
+    // 외곽 코발트 블루 청염
+    slash.lineStyle(6, 0x1d4ed8, 0.95);
+    slash.beginPath();
+    slash.arc(0, 0, len * 0.72, slashAngle - Math.PI * 0.45, slashAngle + Math.PI * 0.45, false);
+    slash.strokePath();
+
+    // 중간 밝은 하늘빛 청염
+    slash.lineStyle(3.2, 0x38bdf8, 0.98);
+    slash.beginPath();
+    slash.arc(0, 0, len * 0.66, slashAngle - Math.PI * 0.38, slashAngle + Math.PI * 0.38, false);
+    slash.strokePath();
+
+    // 코어 백은빛 칼날선
+    slash.lineStyle(1.8, 0xffffff, 1);
+    slash.beginPath();
+    slash.arc(0, 0, len * 0.62, slashAngle - Math.PI * 0.30, slashAngle + Math.PI * 0.30, false);
+    slash.strokePath();
+
+    // 플레이어를 가르는 사선 참격 절단선
+    slash.lineStyle(3.5, 0x60a5fa, 0.95);
+    slash.lineBetween(-pCos * len * 0.85, -pSin * len * 0.85, pCos * len * 0.85, pSin * len * 0.85);
+    slash.lineStyle(1.6, 0xffffff, 1);
+    slash.lineBetween(-pCos * len * 0.65, -pSin * len * 0.65, pCos * len * 0.65, pSin * len * 0.65);
+
+    this.tweens.add({
+      targets: slash,
+      scaleX: 1.45,
+      scaleY: 1.45,
+      alpha: 0,
+      duration: 220,
+      ease: 'Power2',
+      onComplete: () => slash.destroy()
+    });
+
+    // 3) 사방으로 튀는 청염 파편 파티클
+    const sparkG = this.add.graphics().setDepth(23);
+    const sparks = [];
+    for (let i = 0; i < 9; i++) {
+      const spd = Phaser.Math.Between(45, 120);
+      const sAngle = slashAngle + Phaser.Math.FloatBetween(-1.2, 1.2);
+      sparks.push({
+        x: hitX,
+        y: hitY,
+        vx: Math.cos(sAngle) * spd,
+        vy: Math.sin(sAngle) * spd,
+        color: Phaser.Math.RND.pick([0x2563eb, 0x38bdf8, 0x93c5fd, 0xffffff])
+      });
+    }
+
+    this.tweens.addCounter({
+      from: 0,
+      to: 1,
+      duration: 260,
+      onUpdate: (tw) => {
+        const t = tw.getValue();
+        sparkG.clear();
+        sparks.forEach(p => {
+          sparkG.lineStyle(1.8, p.color, (1 - t) * 0.95);
+          sparkG.lineBetween(p.x + p.vx * t * 0.5, p.y + p.vy * t * 0.5, p.x + p.vx * t, p.y + p.vy * t);
+        });
+      },
+      onComplete: () => sparkG.destroy()
+    });
   }
 
   // 플레이어 피격 및 체력 감소 처리 (맨 왼쪽부터 흑백 전환, 5개 모두 흑백 시 게임 오버)
@@ -1468,6 +1764,376 @@ class MainScene extends Phaser.Scene {
         this.triggerGameOver();
       });
     }
+  }
+
+  // 플레이어 체력 회복 처리 (가장 최근 잃은 흑백 매화부터 선홍 복구)
+  healPlayer(amount = 1, reason = '기운 회복') {
+    if (this.isGameOver || this.hp >= this.maxHp) return false;
+
+    const prevHp = this.hp;
+    this.hp = Math.min(this.maxHp, this.hp + amount);
+    const actualHealed = this.hp - prevHp;
+    if (actualHealed <= 0) return false;
+
+    for (let step = 0; step < actualHealed; step++) {
+      const restoreIdx = this.maxHp - (prevHp + step) - 1;
+      const blossom = this.hpBlossoms[restoreIdx];
+      if (blossom) {
+        blossom.setTexture('hp_plum_active');
+        this.tweens.add({
+          targets: blossom,
+          scaleX: 1.32,
+          scaleY: 1.32,
+          duration: 160,
+          yoyo: true,
+          ease: 'Back.easeOut'
+        });
+        this.createBlossomHealSparkles(blossom.x, blossom.y);
+      }
+    }
+
+    this.showFloatNotice(this.player.x, this.player.y - 32, `${reason} (+1)`, '#ff4d79', 800);
+    return true;
+  }
+
+  // 체력 회복 시 매화 꽃잎 반짝임 파티클
+  createBlossomHealSparkles(x, y) {
+    const g = this.add.graphics().setDepth(32);
+    const particles = [];
+    for (let i = 0; i < 8; i++) {
+      const ang = (i * Math.PI * 2) / 8 + Phaser.Math.FloatBetween(-0.2, 0.2);
+      const spd = Phaser.Math.Between(15, 38);
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        color: Phaser.Math.RND.pick([0xff2a55, 0xff7096, 0xffd700])
+      });
+    }
+
+    this.tweens.addCounter({
+      from: 0,
+      to: 1,
+      duration: 350,
+      onUpdate: (tw) => {
+        const t = tw.getValue();
+        g.clear();
+        particles.forEach(p => {
+          g.fillStyle(p.color, (1 - t) * 0.95);
+          g.fillCircle(p.x + p.vx * t, p.y + p.vy * t, 2.2 * (1 - t * 0.4));
+        });
+      },
+      onComplete: () => g.destroy()
+    });
+  }
+
+  // 부유 알림 텍스트 팝업 헬퍼
+  showFloatNotice(x, y, text, color = '#ffffff', duration = 750) {
+    const notice = this.add.text(x, y, text, {
+      fontSize: '15px',
+      fontStyle: 'bold',
+      fontFamily: "'Song Myung', 'Noto Serif KR', serif",
+      fill: color,
+      stroke: '#0c0a08',
+      strokeThickness: 3.5
+    }).setOrigin(0.5, 0.5).setDepth(35).setScale(0.8);
+
+    this.tweens.add({
+      targets: notice,
+      y: y - 24,
+      scaleX: 1.05,
+      scaleY: 1.05,
+      alpha: 1,
+      duration: 180,
+      ease: 'Back.easeOut',
+      onComplete: () => {
+        this.tweens.add({
+          targets: notice,
+          y: y - 44,
+          alpha: 0,
+          duration: Math.max(100, duration - 180),
+          ease: 'Power1',
+          onComplete: () => notice.destroy()
+        });
+      }
+    });
+  }
+
+  // 플레이어 턴 시작 시 바닥 랜덤 아이템 1개 드롭 (체력 20%, 방어막 10%, 전체처치 7%, 미생성 63%)
+  trySpawnTurnItem() {
+    if (this.isGameOver || this.turnState === 'TITLE') return;
+
+    // 턴당 최대 1개 스폰 확률 주사위 (1~100)
+    const roll = Phaser.Math.Between(1, 100);
+    let candidateType = null;
+    if (roll <= 20) {
+      candidateType = 'heal'; // 20%
+    } else if (roll <= 30) {
+      candidateType = 'shield'; // 10%
+    } else if (roll <= 37) {
+      candidateType = 'nuke'; // 7%
+    } else {
+      return; // 63% 아이템 미생성
+    }
+
+    // 한 아이템이 여러 개 생성되지 않게 제약 (이미 바닥에 동일 종류가 존재하면 스폰 생략)
+    const activeItems = this.fieldItems.getChildren().filter(it => it.active);
+    const hasSameType = activeItems.some(it => it.itemType === candidateType);
+    if (hasSameType) return;
+
+    const pos = this.getRandomItemPosition();
+    if (!pos) return;
+
+    this.createFieldItem(pos.x, pos.y, candidateType);
+  }
+
+  // 아이템 스폰을 위한 안전 좌표 탐색 (플레이어, 적, 기존 아이템과 겹치지 않는 공간)
+  getRandomItemPosition() {
+    const paddingX = 42;
+    const paddingY = 48;
+    const minPlayerDist = 80;
+    const minEnemyDist = 45;
+    const minItemDist = 45;
+    const livingEnemies = this.enemies.getChildren().filter(e => e.isAlive);
+    const activeItems = this.fieldItems.getChildren().filter(it => it.active);
+
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const x = Phaser.Math.Between(ARENA.x + paddingX, ARENA.x + ARENA.width - paddingX);
+      const y = Phaser.Math.Between(ARENA.y + paddingY, ARENA.y + ARENA.height - paddingY);
+
+      if (Phaser.Math.Distance.Between(x, y, this.player.x, this.player.y) < minPlayerDist) continue;
+
+      const tooCloseEnemy = livingEnemies.some(e => Phaser.Math.Distance.Between(x, y, e.x, e.y) < minEnemyDist);
+      if (tooCloseEnemy) continue;
+
+      const tooCloseItem = activeItems.some(it => Phaser.Math.Distance.Between(x, y, it.x, it.y) < minItemDist);
+      if (tooCloseItem) continue;
+
+      return { x, y };
+    }
+    return null;
+  }
+
+  // 필드 바닥에 아이템 생성 (직경 32px 원형 오브젝트, 부유 펄스 애니메이션)
+  createFieldItem(x, y, type) {
+    const item = this.fieldItems.create(x, y, `item_${type}`);
+    item.itemType = type;
+    item.setCircle(13, 3, 3);
+    item.body.setImmovable(true);
+    item.body.moves = false;
+    item.setDepth(8);
+
+    // 등장 팝업 애니메이션
+    item.setScale(0);
+    this.tweens.add({
+      targets: item,
+      scaleX: 1,
+      scaleY: 1,
+      duration: 250,
+      ease: 'Back.easeOut'
+    });
+
+    // 바닥 유영 펄스 트윈 (상하 3.5px 부유)
+    this.tweens.add({
+      targets: item,
+      y: y - 4,
+      duration: 850,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut'
+    });
+
+    let noticeText = '';
+    let noticeColor = '#ffffff';
+    if (type === 'heal') { noticeText = '매화 영약 출현'; noticeColor = '#ff7096'; }
+    else if (type === 'nuke') { noticeText = '만개 비검 출현'; noticeColor = '#ffd700'; }
+    else if (type === 'shield') { noticeText = '바람 호신패 출현'; noticeColor = '#34d399'; }
+    this.showFloatNotice(x, y - 24, noticeText, noticeColor, 600);
+  }
+
+  // 플레이어가 바닥 아이템과 충돌하여 획득했을 때의 처리
+  handleItemPickup(player, item) {
+    if (!item.active || this.isGameOver) return;
+    item.setActive(false);
+    item.setVisible(false);
+    if (item.body) item.body.enable = false;
+
+    this.createImpactSpark(item.x, item.y);
+
+    const type = item.itemType;
+    if (type === 'heal') {
+      const healed = this.healPlayer(1, '매화 영약');
+      if (!healed) {
+        this.showFloatNotice(player.x, player.y - 32, '기운 만충', '#ffd700');
+      }
+    } else if (type === 'nuke') {
+      this.triggerScreenNukeEffect(item.x, item.y);
+    } else if (type === 'shield') {
+      this.activateWindShield();
+    }
+
+    item.destroy();
+  }
+
+  // 바람 방어막 활성화 (초록색 바람이 몸 주위를 감싸며 1회 피격 방어)
+  activateWindShield() {
+    this.hasWindShield = true;
+    this.showFloatNotice(this.player.x, this.player.y - 32, '바람 방어막 전개!', '#34d399', 800);
+
+    // 비취색 바람 버스트 파티클
+    const g = this.add.graphics().setDepth(13);
+    const particles = [];
+    for (let i = 0; i < 14; i++) {
+      const ang = Phaser.Math.FloatBetween(0, Math.PI * 2);
+      const spd = Phaser.Math.Between(40, 110);
+      particles.push({
+        x: this.player.x,
+        y: this.player.y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        color: Phaser.Math.RND.pick([0x34d399, 0xa7f3d0, 0x6ee7b7])
+      });
+    }
+    this.tweens.addCounter({
+      from: 0,
+      to: 1,
+      duration: 360,
+      onUpdate: (tw) => {
+        const t = tw.getValue();
+        g.clear();
+        particles.forEach(p => {
+          g.fillStyle(p.color, (1 - t) * 0.9);
+          g.fillCircle(p.x + p.vx * t, p.y + p.vy * t, 2.5 * (1 - t * 0.5));
+        });
+      },
+      onComplete: () => g.destroy()
+    });
+  }
+
+  // 바람 방어막 파열 이펙트 (적 충돌 시 방어하며 사방으로 흩어지는 비취색 기류)
+  createWindShieldBreakEffect(x, y) {
+    const g = this.add.graphics().setDepth(13);
+    const blades = [];
+    for (let i = 0; i < 12; i++) {
+      const ang = (i * Math.PI * 2) / 12 + Phaser.Math.FloatBetween(-0.2, 0.2);
+      const spd = Phaser.Math.Between(80, 160);
+      blades.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        color: Phaser.Math.RND.pick([0x34d399, 0xa7f3d0, 0x6ee7b7, 0xffffff])
+      });
+    }
+    this.tweens.addCounter({
+      from: 0,
+      to: 1,
+      duration: 320,
+      onUpdate: (tw) => {
+        const t = tw.getValue();
+        g.clear();
+        blades.forEach(p => {
+          g.lineStyle(2, p.color, (1 - t));
+          g.lineBetween(p.x + p.vx * t * 0.6, p.y + p.vy * t * 0.6, p.x + p.vx * t, p.y + p.vy * t);
+        });
+      },
+      onComplete: () => g.destroy()
+    });
+  }
+
+  // 화면 적 전체 처치 아이템 효과 (X자 대검기 + 매화 꽃폭풍 + 전 적 처치)
+  triggerScreenNukeEffect(ix, iy) {
+    if (this.isGameOver) return;
+
+    // 1) 찰나의 화면 섬광 및 카메라 흔들림
+    this.cameras.main.flash(200, 255, 235, 240);
+    this.cameras.main.shake(220, 0.015);
+
+    // 2) 전장을 가로지르는 대형 X자 참격선
+    const cx = ARENA.x + ARENA.width / 2;
+    const cy = ARENA.y + ARENA.height / 2;
+    const cross = this.add.graphics().setDepth(25);
+
+    cross.lineStyle(10, 0xff0044, 0.95);
+    cross.lineBetween(ARENA.x + 20, ARENA.y + 20, ARENA.x + ARENA.width - 20, ARENA.y + ARENA.height - 20);
+    cross.lineBetween(ARENA.x + ARENA.width - 20, ARENA.y + 20, ARENA.x + 20, ARENA.y + ARENA.height - 20);
+
+    cross.lineStyle(5, 0xffd700, 0.98);
+    cross.lineBetween(ARENA.x + 20, ARENA.y + 20, ARENA.x + ARENA.width - 20, ARENA.y + ARENA.height - 20);
+    cross.lineBetween(ARENA.x + ARENA.width - 20, ARENA.y + 20, ARENA.x + 20, ARENA.y + ARENA.height - 20);
+
+    cross.lineStyle(2.5, 0xffffff, 1);
+    cross.lineBetween(ARENA.x + 20, ARENA.y + 20, ARENA.x + ARENA.width - 20, ARENA.y + ARENA.height - 20);
+    cross.lineBetween(ARENA.x + ARENA.width - 20, ARENA.y + 20, ARENA.x + 20, ARENA.y + ARENA.height - 20);
+
+    this.tweens.add({
+      targets: cross,
+      alpha: 0,
+      scaleX: 1.08,
+      scaleY: 1.08,
+      duration: 380,
+      ease: 'Cubic.easeOut',
+      onComplete: () => cross.destroy()
+    });
+
+    // 3) 매화 꽃잎 24장 폭풍
+    for (let i = 0; i < 24; i++) {
+      const pKey = Phaser.Math.RND.pick(['petal_red', 'petal_pink', 'petal_white']);
+      const pAngle = (i * Math.PI * 2) / 24 + Phaser.Math.FloatBetween(-0.15, 0.15);
+      const petal = this.add.sprite(cx, cy, pKey).setDepth(26);
+      petal.setScale(Phaser.Math.FloatBetween(1.0, 1.5));
+      const dist = Phaser.Math.Between(100, 240);
+
+      this.tweens.add({
+        targets: petal,
+        x: cx + Math.cos(pAngle) * dist,
+        y: cy + Math.sin(pAngle) * dist,
+        rotation: Phaser.Math.FloatBetween(-5, 5),
+        alpha: 0,
+        scaleX: 0.3,
+        scaleY: 0.3,
+        duration: Phaser.Math.Between(550, 850),
+        ease: 'Cubic.easeOut',
+        onComplete: () => petal.destroy()
+      });
+    }
+
+    // 4) 현재 화면에 살아있는 모든 적 일괄 처치
+    const livingEnemies = this.enemies.getChildren().filter(e => e.isAlive);
+    const killCount = livingEnemies.length;
+
+    if (killCount > 0) {
+      livingEnemies.forEach((enemy, idx) => {
+        enemy.isAlive = false;
+        const slashAngle = Phaser.Math.Angle.Between(cx, cy, enemy.x, enemy.y);
+        this.triggerEnemyDeathEffects(enemy, slashAngle);
+        const formNum = this.turnComboCount + idx + 1;
+        this.showSwordFormNotice(enemy.x, enemy.y, formNum);
+      });
+
+      const startCombo = this.turnComboCount;
+      for (let i = 1; i <= killCount; i++) {
+        const stepCombo = startCombo + i;
+        this.addScore(100 * stepCombo);
+      }
+      this.turnComboCount += killCount;
+      this.updateComboHUD();
+
+      // 5연참 이상 체크
+      if (this.turnComboCount >= 5 && !this.turnComboBonusGranted) {
+        this.turnComboBonusGranted = true;
+        const healed = this.healPlayer(1, '5연참 달성');
+        if (!healed) {
+          this.showFloatNotice(this.player.x, this.player.y - 36, '5연참 달성 (기운 만충)', '#e6c875');
+        }
+      }
+
+      this.player.body.setDrag(0.50);
+      this.showAllClearNotice(this.turnComboCount);
+    }
+
+    this.showFloatNotice(cx, cy - 35, '만개일도 (전체 처치)', '#ffd700', 900);
   }
 
   // 흑백 전환 시 떨어지는 매화 잿빛 가루 파티클
@@ -1509,6 +2175,8 @@ class MainScene extends Phaser.Scene {
     if (this.isGameOver) return;
     this.isGameOver = true;
     this.turnState = 'GAME_OVER';
+    this.gameMusic.stop();
+    this.gameOverMusic.play();
 
     // 물리 완전 정지
     this.player.setVelocity(0, 0);
@@ -1519,7 +2187,10 @@ class MainScene extends Phaser.Scene {
     this.aimGraphics.clear();
     this.isDragging = false;
 
-    // 흑백 화면 (Grayscale) 적용
+    // 1) 패배 시 게임오버 UI 모달 먼저 생성
+    this.showGameOverUI();
+
+    // 2) 게임 화면(월드) 흑백 처리 (메인 카메라 Grayscale PostFX 적용)
     if (this.cameras.main.postFX) {
       try {
         this.grayscaleFx = this.cameras.main.postFX.addColorMatrix();
@@ -1533,7 +2204,29 @@ class MainScene extends Phaser.Scene {
       if (e.isAlive) e.setTint(0x777777);
     });
 
-    this.showGameOverUI();
+    // 3) 인터페이스 색상은 흑백 말고 본래 색상(컬러)으로 유지:
+    // UI 요소들 (상단 점수/연참/체력 매화 HUD 및 게임오버 모달 창)
+    const uiElements = [
+      this.scoreText,
+      this.comboText,
+      ...this.hpBlossoms
+    ];
+    if (this.gameOverContainer) {
+      uiElements.push(this.gameOverContainer);
+    }
+
+    // 메인 카메라는 UI 요소들을 무시(ignore)하여 월드만 흑백으로 렌더링
+    this.cameras.main.ignore(uiElements);
+
+    // 4) UI 전용 카메라를 최상위에 생성하여 인터페이스만 본래의 선명한 색상으로 렌더링
+    if (!this.uiCamera) {
+      this.uiCamera = this.cameras.add(0, 0, 480, 800);
+      this.uiCamera.setBackgroundColor('rgba(0,0,0,0)');
+    }
+
+    // UI 카메라는 월드 오브젝트들을 모두 ignore (오직 UI 요소만 컬러로 렌더링)
+    const worldObjects = this.children.list.filter(obj => !uiElements.includes(obj));
+    this.uiCamera.ignore(worldObjects);
   }
 
   // 게임 오버 UI 연출 (수묵 암전, 패배 패널, 최종 점수, 최고 기록, 재출두 버튼)
@@ -1736,16 +2429,11 @@ class MainScene extends Phaser.Scene {
       hitZone.disableInteractive();
       btnContainer.setVisible(false);
 
-      // 재출두 버튼을 베는 일도양단 이펙트 후 흑백 해제 및 재시작
+      // 재출두 버튼 클릭 즉시 흑백 해제하여 참격 이펙트 및 재시작이 원래 색상으로 진행
+      this.clearGameOverGrayscale();
+
+      // 재출두 버튼을 베는 일도양단 이펙트 후 재시작
       this.triggerButtonSlashEffect(cx, btnY, btnW, btnH, '재출두', () => {
-        // 흑백 효과 해제
-        if (this.grayscaleFx) {
-          try {
-            this.cameras.main.postFX.remove(this.grayscaleFx);
-          } catch (e) {}
-          this.grayscaleFx = null;
-        }
-        this.player.clearTint();
         this.restartGame();
       });
     });
@@ -1762,6 +2450,29 @@ class MainScene extends Phaser.Scene {
     });
   }
 
+  // 패배 흑백 효과 및 UI 분리 해제 (단일 메인 카메라 복구)
+  clearGameOverGrayscale() {
+    if (this.grayscaleFx) {
+      try {
+        this.cameras.main.postFX.remove(this.grayscaleFx);
+      } catch (e) {}
+      this.grayscaleFx = null;
+    }
+    if (this.uiCamera) {
+      try {
+        this.cameras.remove(this.uiCamera);
+      } catch (e) {}
+      this.uiCamera = null;
+    }
+    this.children.list.forEach(obj => {
+      obj.cameraFilter = 0;
+    });
+    this.player.clearTint();
+    this.enemies.getChildren().forEach(e => {
+      if (e.active) e.clearTint();
+    });
+  }
+
   // 게임 재시작 (상태, 플레이어, 체력 매화, 적 완전 초기화)
   restartGame() {
     if (this.gameOverContainer) {
@@ -1769,13 +2480,8 @@ class MainScene extends Phaser.Scene {
       this.gameOverContainer = null;
     }
 
-    // 흑백 효과 완전 해제
-    if (this.grayscaleFx) {
-      try {
-        this.cameras.main.postFX.remove(this.grayscaleFx);
-      } catch (e) {}
-      this.grayscaleFx = null;
-    }
+    // 흑백 효과 및 UI 카메라 완전 해제
+    this.clearGameOverGrayscale();
 
     this.isGameOver = false;
     this.hp = this.maxHp;
@@ -1799,7 +2505,7 @@ class MainScene extends Phaser.Scene {
     this.player.setVelocity(0, 0);
     this.player.setRotation(0);
     this.player.clearTint();
-    this.player.body.setDrag(0.85);
+    this.player.body.setDrag(0.50);
 
     this.swordContainer.setPosition(playerStartX, playerStartY);
     this.swordContainer.setRotation(0);
@@ -1812,15 +2518,30 @@ class MainScene extends Phaser.Scene {
       if (e.swordContainer) e.swordContainer.destroy();
     });
     this.enemies.clear(true, true);
+
+    // 필드 아이템 완전 초기화 및 방어막/보너스 리셋
+    if (this.fieldItems) {
+      this.fieldItems.getChildren().forEach(it => it.destroy());
+      this.fieldItems.clear(true, true);
+    }
+    this.hasWindShield = false;
+    if (this.windShieldGraphics) this.windShieldGraphics.clear();
+    this.turnComboBonusGranted = false;
+
     this.spawnInitialEnemies();
 
     this.turnState = 'PLAYER_INPUT';
+    this.gameOverMusic.stop();
+    this.gameMusic.play();
     this.enemyTurnLaunched = false;
     this.enemyTurnSettling = false;
     this.playerAttackedThisTurn = false;
     this.isDragging = false;
     this.isSlashing = false;
     this.isHitStopping = false;
+
+    // 새 게임 1턴 아이템 스폰 체크
+    this.trySpawnTurnItem();
   }
 
   // 피격 충격 스파크 이펙트
@@ -1960,23 +2681,27 @@ class MainScene extends Phaser.Scene {
     container.setScale(0.6);
     container.setAlpha(0);
 
-    // 1.6초 동안 화면에 머물며 은은하게 페이드아웃
+    // 약 2.8초 동안 화면에 머물며 웅장하게 페이드아웃 (등장 380ms ➔ 화면 유지 1100ms ➔ 은은한 페이드아웃 1350ms)
     this.tweens.add({
       targets: container,
-      scaleX: 1.1,
-      scaleY: 1.1,
+      scaleX: 1.12,
+      scaleY: 1.12,
       alpha: 1,
-      y: cy - 10,
+      y: cy - 8,
       duration: 380,
       ease: 'Back.easeOut',
       onComplete: () => {
-        this.tweens.add({
-          targets: container,
-          y: cy - 35,
-          alpha: 0,
-          duration: 1220,
-          ease: 'Cubic.easeOut',
-          onComplete: () => container.destroy()
+        this.time.delayedCall(1100, () => {
+          this.tweens.add({
+            targets: container,
+            y: cy - 40,
+            alpha: 0,
+            scaleX: 1.02,
+            scaleY: 1.02,
+            duration: 1350,
+            ease: 'Cubic.easeOut',
+            onComplete: () => container.destroy()
+          });
         });
       }
     });
@@ -2080,15 +2805,15 @@ class MainScene extends Phaser.Scene {
       });
     }
 
-    // 2) 매화 꽃잎 만개 폭발 (16개)
-    for (let i = 0; i < 16; i++) {
+    // 2) 기본 처치 꽃잎 (티어 기술의 꽃잎 연출을 살리도록 3장만)
+    for (let i = 0; i < 3; i++) {
       const petalKey = Phaser.Math.RND.pick(['petal_pink', 'petal_red', 'petal_white']);
       const petal = this.add.sprite(ex, ey, petalKey);
       petal.setDepth(16);
       petal.setRotation(Phaser.Math.FloatBetween(0, Math.PI * 2));
       petal.setScale(Phaser.Math.FloatBetween(0.8, 1.25));
 
-      const pAngle = (i * Math.PI) / 8 + Phaser.Math.FloatBetween(-0.2, 0.2);
+      const pAngle = hitAngle + (i - 1) * 0.24 + Phaser.Math.FloatBetween(-0.12, 0.12);
       const pDist = Phaser.Math.Between(35, 85);
       const targetX = ex + Math.cos(pAngle) * pDist;
       const targetY = ey + Math.sin(pAngle) * pDist;
@@ -2112,8 +2837,8 @@ class MainScene extends Phaser.Scene {
     particleG.setDepth(16);
 
     const particles = [];
-    for (let i = 0; i < 10; i++) {
-      const pAngle = (i * Math.PI) / 5 + Phaser.Math.FloatBetween(-0.25, 0.25);
+    for (let i = 0; i < 5; i++) {
+      const pAngle = (i * Math.PI * 2) / 5 + Phaser.Math.FloatBetween(-0.25, 0.25);
       const pSpeed = Phaser.Math.Between(50, 130);
       particles.push({
         x: ex,
@@ -2143,26 +2868,8 @@ class MainScene extends Phaser.Scene {
       onComplete: () => particleG.destroy()
     });
 
-    // 4) 교차 십자 참격 섬광
-    const crossSlash = this.add.graphics();
-    crossSlash.setPosition(ex, ey);
-    crossSlash.setDepth(17);
-
-    crossSlash.lineStyle(3, 0xffffff, 1);
-    crossSlash.lineBetween(-35, 0, 35, 0);
-    crossSlash.lineStyle(2, 0xff7096, 0.95);
-    crossSlash.lineBetween(0, -25, 0, 25);
-    crossSlash.setRotation(hitAngle);
-
-    this.tweens.add({
-      targets: crossSlash,
-      scaleX: 1.6,
-      scaleY: 1.6,
-      alpha: 0,
-      duration: 180,
-      ease: 'Power2',
-      onComplete: () => crossSlash.destroy()
-    });
+    // 티어별 검흔이 도드라지도록 공통 십자 참격은 작은 충격 섬광으로 대체
+    this.createImpactSpark(ex, ey);
 
     this.cameras.main.shake(80, 0.006);
 
@@ -2175,7 +2882,7 @@ class MainScene extends Phaser.Scene {
   // 적 턴 시작
   startEnemyTurn() {
     if (this.isGameOver) return;
-    this.player.body.setDrag(0.85);
+    this.player.body.setDrag(0.50);
     this.playerAttackedThisTurn = false;
     this.enemyTurnLaunched = false;
     this.enemyTurnSettling = false;
@@ -2259,10 +2966,18 @@ class MainScene extends Phaser.Scene {
     if (this.isGameOver) return;
     this.turnState = 'RESPAWN';
     this.turnComboCount = 0;
+    this.turnComboBonusGranted = false;
     this.updateComboHUD();
     this.player.clearTint();
     this.blade.clearTint();
-    this.player.body.setDrag(0.85);
+    this.player.body.setDrag(0.50);
+
+    // 먹은 턴 ~ 적 턴까지 유지된 바람 방어막이 아직 남아있다면 새 플레이어 턴 시작 시 소멸
+    if (this.hasWindShield) {
+      this.hasWindShield = false;
+      if (this.windShieldGraphics) this.windShieldGraphics.clear();
+      this.showFloatNotice(this.player.x, this.player.y - 30, '바람 소멸', '#a7f3d0', 700);
+    }
 
     const MAX_ENEMIES = 8;
     const currentLiving = this.enemies.getChildren().filter(e => e.isAlive);
@@ -2282,10 +2997,11 @@ class MainScene extends Phaser.Scene {
       }
     }
 
-    // 새 적 생성 완료 후(스케일 등장 250ms) 캐릭터 턴으로 변경하여 공격 가능 상태로 전환
+    // 새 적 생성 완료 후(스케일 등장 250ms) 캐릭터 턴으로 변경하여 공격 가능 상태로 전환 및 새 턴 아이템 스폰 체크
     this.time.delayedCall(280, () => {
       if (!this.isGameOver) {
         this.turnState = 'PLAYER_INPUT';
+        this.trySpawnTurnItem();
       }
     });
   }
@@ -2365,8 +3081,8 @@ class MainScene extends Phaser.Scene {
     let swingDuration = 100;
 
     if (tier === 2) {
-      swingTargetRot = -Math.PI * 0.75;
-      swingDuration = 85;
+      swingTargetRot = -Math.PI * 0.5;
+      swingDuration = 42;
     } else if (tier === 3) {
       swingTargetRot = -Math.PI * 0.95;
       swingDuration = 115;
@@ -2383,6 +3099,23 @@ class MainScene extends Phaser.Scene {
     }
 
     this.tweens.killTweensOf(this.blade);
+    const returnBlade = () => {
+      this.tweens.add({
+        targets: this.blade,
+        x: 15,
+        y: 16,
+        rotation: 0,
+        duration: 90,
+        ease: 'Power1',
+        onComplete: () => {
+          this.blade.setVisible(false);
+          this.blade.setFlipY(false);
+          this.scabbard.setAlpha(1);
+          this.isSlashing = false;
+        }
+      });
+    };
+
     this.tweens.add({
       targets: this.blade,
       x: 28,
@@ -2391,20 +3124,18 @@ class MainScene extends Phaser.Scene {
       duration: swingDuration,
       ease: (tier === 4 || tier === 6) ? 'Linear' : 'Cubic.easeOut',
       onComplete: () => {
-        this.tweens.add({
-          targets: this.blade,
-          x: 15,
-          y: 16,
-          rotation: 0,
-          duration: 90,
-          ease: 'Power1',
-          onComplete: () => {
-            this.blade.setVisible(false);
-            this.blade.setFlipY(false);
-            this.scabbard.setAlpha(1);
-            this.isSlashing = false;
-          }
-        });
+        if (tier === 2) {
+          this.blade.setRotation(Math.PI * 0.5);
+          this.tweens.add({
+            targets: this.blade,
+            rotation: -Math.PI * 0.5,
+            duration: 43,
+            ease: 'Cubic.easeOut',
+            onComplete: returnBlade
+          });
+        } else {
+          returnBlade();
+        }
       }
     });
 
@@ -2461,9 +3192,9 @@ class MainScene extends Phaser.Scene {
       // 2단계: 쾌검(快劍) - X자 나비 교차 2연참
       const crossG = this.add.graphics();
       crossG.setDepth(17);
-      crossG.setPosition(targetX, targetY);
+      crossG.setPosition(px, py);
 
-      const crossLen = 42;
+      const crossLen = 56;
       for (const offsetAngle of [-0.52, 0.52]) {
         const lineAngle = centerAngle + offsetAngle;
         const cosA = Math.cos(lineAngle);
@@ -2482,6 +3213,10 @@ class MainScene extends Phaser.Scene {
       wingArc.lineStyle(3.5, 0xff85a0, 0.9);
       wingArc.beginPath();
       wingArc.arc(0, 0, 96, centerAngle - Math.PI * 0.42, centerAngle + Math.PI * 0.42, false);
+      wingArc.strokePath();
+      wingArc.lineStyle(2, 0xff7096, 0.75);
+      wingArc.beginPath();
+      wingArc.arc(0, 0, 78, centerAngle - Math.PI * 0.34, centerAngle + Math.PI * 0.34, false);
       wingArc.strokePath();
 
       this.tweens.add({
@@ -2522,43 +3257,48 @@ class MainScene extends Phaser.Scene {
 
     } else if (tier === 3) {
       // 3단계: 중검(重劍) - 3중 부채꼴 파동 검기 (혈우/만개)
-      const slash = this.add.graphics();
-      slash.setDepth(17);
-      slash.setPosition(px, py);
-
       const waveRadii = [125, 105, 85];
+      const waveColors = [0xd9004c, 0xff2a6d, 0xffe0eb];
       const arcSpread = Math.PI * 0.85;
 
       waveRadii.forEach((r, idx) => {
+        const wave = this.add.graphics();
+        wave.setDepth(17 + idx);
+        wave.setPosition(px, py);
+        wave.setAlpha(0);
+
         const startA = centerAngle - arcSpread / 2 + (idx * 0.08);
         const endA = centerAngle + arcSpread / 2 - (idx * 0.08);
 
-        slash.fillStyle(0xd9004c, 0.25 - idx * 0.05);
-        slash.beginPath();
-        slash.moveTo(0, 0);
-        slash.arc(0, 0, r, startA, endA, false);
-        slash.closePath();
-        slash.fillPath();
+        wave.fillStyle(waveColors[idx], 0.20);
+        wave.beginPath();
+        wave.moveTo(0, 0);
+        wave.arc(0, 0, r, startA, endA, false);
+        wave.closePath();
+        wave.fillPath();
 
-        slash.lineStyle(4.5 - idx * 0.8, idx === 0 ? 0xffffff : 0xff2a6d, 0.95);
-        slash.beginPath();
-        slash.arc(0, 0, r, startA, endA, false);
-        slash.strokePath();
+        wave.lineStyle(4.5 - idx * 0.8, waveColors[idx], 0.95);
+        wave.beginPath();
+        wave.arc(0, 0, r, startA, endA, false);
+        wave.strokePath();
 
-        slash.lineStyle(2, 0xffe0eb, 0.85);
-        slash.beginPath();
-        slash.arc(0, 0, r - 8, startA + 0.1, endA - 0.1, false);
-        slash.strokePath();
-      });
+        wave.lineStyle(2, 0xffffff, 0.85);
+        wave.beginPath();
+        wave.arc(0, 0, r - 8, startA + 0.1, endA - 0.1, false);
+        wave.strokePath();
 
-      this.tweens.add({
-        targets: slash,
-        scaleX: 1.35,
-        scaleY: 1.35,
-        alpha: 0,
-        duration: 220,
-        ease: 'Cubic.easeOut',
-        onComplete: () => slash.destroy()
+        this.time.delayedCall(idx * 35, () => {
+          wave.setAlpha(1);
+          this.tweens.add({
+            targets: wave,
+            scaleX: 1.28,
+            scaleY: 1.28,
+            alpha: 0,
+            duration: 190,
+            ease: 'Cubic.easeOut',
+            onComplete: () => wave.destroy()
+          });
+        });
       });
 
       // 붉은 매화 핏빛 꽃잎 8장 돌풍
@@ -2646,7 +3386,7 @@ class MainScene extends Phaser.Scene {
       this.tweens.add({
         targets: blackout,
         alpha: 0,
-        duration: 140,
+        duration: 80,
         ease: 'Power2',
         onComplete: () => blackout.destroy()
       });
@@ -2715,7 +3455,7 @@ class MainScene extends Phaser.Scene {
       this.tweens.add({
         targets: blackout,
         alpha: 0,
-        duration: 180,
+        duration: 120,
         ease: 'Power2',
         onComplete: () => blackout.destroy()
       });
@@ -2786,6 +3526,32 @@ class MainScene extends Phaser.Scene {
 
     this.swordContainer.setPosition(this.player.x, this.player.y);
 
+    // 바람 방어막 기류 렌더링 (플레이어 주위를 감싸며 부드럽게 회전하는 비취색 바람)
+    if (this.hasWindShield && this.windShieldGraphics) {
+      this.windShieldGraphics.clear();
+      this.windShieldAngle = (this.windShieldAngle || 0) + 0.055;
+      const px = this.player.x;
+      const py = this.player.y;
+      const r = 27;
+
+      for (let i = 0; i < 3; i++) {
+        const startA = this.windShieldAngle + (i * Math.PI * 2) / 3;
+        const endA = startA + Math.PI * 0.42;
+
+        this.windShieldGraphics.lineStyle(2.5, 0x34d399, 0.85);
+        this.windShieldGraphics.beginPath();
+        this.windShieldGraphics.arc(px, py, r, startA, endA, false);
+        this.windShieldGraphics.strokePath();
+
+        this.windShieldGraphics.lineStyle(1.2, 0xa7f3d0, 0.95);
+        this.windShieldGraphics.beginPath();
+        this.windShieldGraphics.arc(px, py, r - 2, startA + 0.1, endA - 0.1, false);
+        this.windShieldGraphics.strokePath();
+      }
+    } else if (this.windShieldGraphics) {
+      this.windShieldGraphics.clear();
+    }
+
     if (this.turnState === 'TITLE') return;
 
     if (this.turnState === 'PLAYER_MOVING') {
@@ -2802,7 +3568,10 @@ class MainScene extends Phaser.Scene {
       }
 
       if (!this.isHitStopping) {
-        if (speed > 35) {
+        // 기본 임계값 65px/s에서 콤보당 15px/s씩 높여 턴 템포를 유지
+        const stopThreshold = 65 + this.turnComboCount * 15;
+
+        if (speed > stopThreshold) {
           const moveAngle = Math.atan2(this.player.body.velocity.y, this.player.body.velocity.x);
           this.player.setRotation(moveAngle);
           if (!this.isSlashing) {
