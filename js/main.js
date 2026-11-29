@@ -125,7 +125,7 @@ class MainScene extends Phaser.Scene {
     this.player.setCollideWorldBounds(true);
     this.player.setBounce(1);
     this.player.body.useDamping = true;
-    this.player.body.setDrag(0.50); // 감쇠 모드에서 시간 보정 후 속도에 곱해지는 유지 계수
+    this.player.body.setDrag(0.75); // 감쇠 모드에서 시간 보정 후 속도에 곱해지는 유지 계수
 
     // 9. 플레이어 환도 컨테이너 (우측 허리춤 패용)
     this.swordContainer = this.add.container(playerStartX, playerStartY);
@@ -1356,7 +1356,7 @@ class MainScene extends Phaser.Scene {
         this.updateComboHUD();
         this.player.clearTint();
         this.blade.clearTint();
-        this.player.body.setDrag(0.50);
+        this.player.body.setDrag(0.75);
 
         this.player.setRotation(launchAngle);
         this.player.setVelocity(
@@ -1525,10 +1525,10 @@ class MainScene extends Phaser.Scene {
     else if (finalTier === 2) hitstopDuration = 125;
 
     // 7. 현재 속도에 콤보 누적 가산을 더한 뒤 콤보 배율 적용
-    const comboSpeedMultiplier = 1 + Math.min(this.turnComboCount * 0.01, 0.15);
-    const comboSpeedBonus = 6 * killCount * comboSpeedMultiplier;
-    const boostedSpeed = Math.min(prevSpeed + comboSpeedBonus, 1250);
-    const comboDrag = Math.max(0.35, 0.50 - this.turnComboCount * 0.002);
+    const comboSpeedMultiplier = 1 + Math.min(this.turnComboCount * 0.005, 0.075);
+    const comboSpeedBonus = 6 * killCount;
+    const boostedSpeed = Math.min((prevSpeed + comboSpeedBonus) * comboSpeedMultiplier, 1250);
+    const comboDrag = Math.max(0.60, 0.75 - this.turnComboCount * 0.003);
     player.body.setDrag(comboDrag);
 
     // 8. 히트스톱 발동
@@ -1560,7 +1560,7 @@ class MainScene extends Phaser.Scene {
       // 필드 전멸 검사: 처치 수에 따른 사자성어 표기 & 초고속 급제동
       const livingEnemies = this.enemies.getChildren().filter(e => e.isAlive);
       if (livingEnemies.length === 0) {
-        this.player.body.setDrag(0.50);
+        this.player.body.setDrag(0.75);
         this.showAllClearNotice(this.turnComboCount);
       }
     });
@@ -2129,7 +2129,7 @@ class MainScene extends Phaser.Scene {
         }
       }
 
-      this.player.body.setDrag(0.50);
+      this.player.body.setDrag(0.75);
       this.showAllClearNotice(this.turnComboCount);
     }
 
@@ -2505,7 +2505,7 @@ class MainScene extends Phaser.Scene {
     this.player.setVelocity(0, 0);
     this.player.setRotation(0);
     this.player.clearTint();
-    this.player.body.setDrag(0.50);
+    this.player.body.setDrag(0.75);
 
     this.swordContainer.setPosition(playerStartX, playerStartY);
     this.swordContainer.setRotation(0);
@@ -2882,7 +2882,7 @@ class MainScene extends Phaser.Scene {
   // 적 턴 시작
   startEnemyTurn() {
     if (this.isGameOver) return;
-    this.player.body.setDrag(0.50);
+    this.player.body.setDrag(0.75);
     this.playerAttackedThisTurn = false;
     this.enemyTurnLaunched = false;
     this.enemyTurnSettling = false;
@@ -2970,7 +2970,7 @@ class MainScene extends Phaser.Scene {
     this.updateComboHUD();
     this.player.clearTint();
     this.blade.clearTint();
-    this.player.body.setDrag(0.50);
+    this.player.body.setDrag(0.75);
 
     // 먹은 턴 ~ 적 턴까지 유지된 바람 방어막이 아직 남아있다면 새 플레이어 턴 시작 시 소멸
     if (this.hasWindShield) {
@@ -3569,7 +3569,7 @@ class MainScene extends Phaser.Scene {
 
       if (!this.isHitStopping) {
         // 기본 임계값 65px/s에서 콤보당 15px/s씩 높여 턴 템포를 유지
-        const stopThreshold = 65 + this.turnComboCount * 15;
+        const stopThreshold = 65;
 
         if (speed > stopThreshold) {
           const moveAngle = Math.atan2(this.player.body.velocity.y, this.player.body.velocity.x);
