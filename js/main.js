@@ -313,6 +313,13 @@ class MainScene extends Phaser.Scene {
     this.load.audio('introMusic', 'assets/audio/Petals_on_the_Blade.mp3');
     this.load.audio('gameMusic', 'assets/audio/Cold_Willow.mp3');
     this.load.audio('gameOverMusic', 'assets/audio/Petals_On_The_Cold_Ground.mp3');
+    this.load.audio('sfx_button_chuldu', 'assets/audio/sfx/button_chuldu.wav');
+    this.load.audio('sfx_button_jachul', 'assets/audio/sfx/button_jachul.wav');
+    Object.values(SECT_DATA).forEach(sect => {
+      [...sect.starterSkills, ...sect.extraSkills].forEach(skill => {
+        this.load.audio(`sfx_${skill.id}`, `assets/audio/sfx/${skill.id}.wav`);
+      });
+    });
     this.load.on('progress', progress => {
       if (window.SwordSlingBoot) {
         window.SwordSlingBoot.setLoadingProgress(Math.floor(progress * 100));
@@ -324,6 +331,12 @@ class MainScene extends Phaser.Scene {
     this.introMusic = this.sound.add('introMusic', { loop: true });
     this.gameMusic = this.sound.add('gameMusic', { loop: true });
     this.gameOverMusic = this.sound.add('gameOverMusic', { loop: true });
+    this.isTitleMusicActive = true;
+    this.sound.once(Phaser.Sound.Events.UNLOCKED, () => {
+      if (this.isTitleMusicActive && !this.introMusic.isPlaying && !this.introMusic.isPaused) {
+        this.introMusic.play();
+      }
+    });
     this.introMusic.play();
 
     // 1. 물리 월드 경계 설정 (아레나 내부)
@@ -463,8 +476,14 @@ class MainScene extends Phaser.Scene {
     this.titlePetalTimer = null;
     this.turnState = 'TITLE'; // 'TITLE' | 'SECT_SELECT' | 'PLAYER_INPUT' | 'PLAYER_MOVING' | 'ENEMY_TURN' | 'RESPAWN' | 'GAME_OVER'
     this.lastPetalTime = 0;
-    this.lastJongnamTrailX = null;
-    this.lastJongnamTrailY = null;
+    // 무당파·종남파 잔상을 그릴 단일 투명 도화지(depth 6: 바닥 위, 캐릭터 아래)
+    this.sectTrailGraphics = this.add.graphics().setDepth(6);
+    // 캐릭터가 지나간 좌표들을 순서대로 저장할 배열(메모장)
+    this.sectTrailPoints = [];
+    // 마지막으로 좌표를 기록한 위치와 방향
+    this.lastTrailSamplePos = null;
+    this.lastTrailSampleAngle = null;
+    this.jongnamDistSinceStar = 0;
     this.lastPlayerHitTime = 0;
     this.playerAttackedThisTurn = false;
     this.enemyTurnLaunched = false;
@@ -491,6 +510,17 @@ class MainScene extends Phaser.Scene {
     this.showTitleScreen();
 
     if (window.SwordSlingBoot) window.SwordSlingBoot.gameReady(this);
+  }
+
+  playSfx(key, volume = 0.5, rate = 1) {
+    if (!this.sound || !this.cache.audio.exists(key)) return;
+    this.sound.play(key, { volume, rate });
+  }
+
+  playTechniqueSfx(skill) {
+    if (!skill?.id) return;
+    const volume = skill.sect === 'hwasan' ? 0.54 : skill.type === 'support' ? 0.42 : 0.46;
+    this.playSfx(`sfx_${skill.id}`, volume);
   }
 
   // 상단 HUD UI (좌측 상단: 점수 숫자 / 점수 아래줄: N 연참 / 우측 상단: 매화 체력 5개)
@@ -865,6 +895,7 @@ class MainScene extends Phaser.Scene {
 
   // 버튼을 베는 일도양단(一刀兩斷) 참격 이펙트 (출두 및 재출두 공용)
   triggerButtonSlashEffect(bx, by, bw, bh, btnType, onComplete) {
+    this.playSfx(btnType === '출두' ? 'sfx_button_chuldu' : 'sfx_button_jachul', 0.62);
     const dy = 14;
     const xL = bx - bw / 2;
     const xR = bx + bw / 2;
@@ -978,6 +1009,7 @@ class MainScene extends Phaser.Scene {
 
   // 시작 화면에서 게임으로 본격 진입
   startGameFromTitle() {
+    this.isTitleMusicActive = false;
     this.introMusic.stop();
     this.gameMusic.play();
 
@@ -1026,6 +1058,11 @@ class MainScene extends Phaser.Scene {
     if (this.sectPassiveGraphics) {
       this.sectPassiveGraphics.clear();
     }
+    if (this.sectTrailGraphics) {
+      this.sectTrailGraphics.clear();
+    }
+    this.sectTrailPoints = [];
+    this.lastTrailSamplePos = null;
     if (this.sectChoiceContainer) {
       this.sectChoiceContainer.destroy();
       this.sectChoiceContainer = null;
@@ -1224,6 +1261,8 @@ class MainScene extends Phaser.Scene {
           if (child.disableInteractive) child.disableInteractive();
         });
         this.cameras.main.flash(140, 255, 255, 255);
+        const selectionSkill = sect.starterSkills.find(skill => skill.type === 'attack');
+        if (selectionSkill) this.playSfx(`sfx_${selectionSkill.id}`, 0.34, 1.08);
         this.selectSect(sectId);
       });
 
@@ -1455,6 +1494,7 @@ class MainScene extends Phaser.Scene {
 
   // 문파별 패시브 방어 연출과 무당의 흘려내기/종남의 반격 표식
   triggerSectPassiveDefense(passive, enemy) {
+    this.playTechniqueSfx({ id: passive.skillId, sect: this.selectedSect, type: 'support' });
     const g = this.add.graphics().setDepth(24);
     const x = this.player.x;
     const y = this.player.y;
@@ -1822,6 +1862,11 @@ class MainScene extends Phaser.Scene {
           if (child.disableInteractive) child.disableInteractive();
         });
         this.cameras.main.flash(110, 255, 255, 255);
+        if (choice.skill?.id) {
+          this.playSfx(`sfx_${choice.skill.id}`, 0.34, 1.08);
+        } else {
+          this.playSfx('sfx_button_jachul', 0.4, 1.08);
+        }
         this.applyLevelUpChoice(choice);
       });
 
@@ -2239,22 +2284,25 @@ class MainScene extends Phaser.Scene {
     const qPositions = [
       { x: ARENA.x + ARENA.width * 0.25, y: ARENA.y + ARENA.height * 0.25, type: 'basic' },    // 좌상
       { x: ARENA.x + ARENA.width * 0.75, y: ARENA.y + ARENA.height * 0.25, type: 'enhanced' }, // 우상 (2타 강화 적)
-      { x: ARENA.x + ARENA.width * 0.25, y: ARENA.y + ARENA.height * 0.75, type: 'basic' },    // 좌하
+      { x: ARENA.x + ARENA.width * 0.25, y: ARENA.y + ARENA.height * 0.75, type: 'basic', behavior: 'rusher' }, // 좌하 (돌진형)
       { x: ARENA.x + ARENA.width * 0.75, y: ARENA.y + ARENA.height * 0.75, type: 'basic' }     // 우하
     ];
 
     qPositions.forEach(pos => {
-      this.createEnemy(pos.x, pos.y, { type: pos.type });
+      this.createEnemy(pos.x, pos.y, { type: pos.type, behavior: pos.behavior });
     });
   }
 
-  // 스폰 시 적 내구도 등급 결정 (기본 65%, 강화 25%, 정예 10%)
+  // 스폰 시 내구도/행동 유형 결정 (기본 65%, 강화 25%, 정예 중장갑 10%; 기본 중 15%는 돌진형)
   rollEnemyConfig() {
     const roll = Phaser.Math.Between(1, 100);
     if (roll <= 10) {
-      return { type: 'elite', maxHp: 3 };
+      return { type: 'elite', maxHp: 3, behavior: 'armored' };
     } else if (roll <= 35) {
       return { type: 'enhanced', maxHp: 2 };
+    }
+    if (roll > 85) {
+      return { type: 'basic', maxHp: 1, behavior: 'rusher' };
     }
     return { type: 'basic', maxHp: 1 };
   }
@@ -2288,6 +2336,7 @@ class MainScene extends Phaser.Scene {
     enemy.hitImmunityUntil = 0; // 동일 공격 이벤트/접촉 중 중복 타격 방지 타임스탬프
 
     // 적 등급 및 남은 내구도 (HP 숫자/바 없이 갑옷 띠·균열로 표현)
+    enemy.behavior = config.behavior || 'standard';
     enemy.enemyType = enemyType;
     enemy.maxHp = maxHp;
     enemy.currentHp = maxHp;
@@ -2297,6 +2346,31 @@ class MainScene extends Phaser.Scene {
     const scabbard = this.add.sprite(0, 16, config.scabbardTexture || 'enemy_hwando_scabbard');
     scabbard.setOrigin(0.5, 0.5);
     swordContainer.add(scabbard);
+    if (enemy.behavior === 'armored' || enemy.behavior === 'rusher') {
+      const roleMark = this.add.graphics();
+      if (enemy.behavior === 'armored') {
+        roleMark.fillStyle(0x8d6426, 0.92);
+        roleMark.lineStyle(1.5, 0xf3d07b, 1);
+        roleMark.beginPath();
+        roleMark.moveTo(-7, -33);
+        roleMark.lineTo(7, -33);
+        roleMark.lineTo(6, -25);
+        roleMark.lineTo(0, -20);
+        roleMark.lineTo(-6, -25);
+        roleMark.closePath();
+        roleMark.fillPath();
+        roleMark.strokePath();
+      } else {
+        roleMark.lineStyle(2, 0xf87171, 0.98);
+        for (let i = 0; i < 3; i++) {
+          const y = -31 + i * 4;
+          roleMark.lineBetween(-7, y, -2, y + 2);
+          roleMark.lineBetween(-2, y + 2, 3, y);
+          roleMark.lineBetween(3, y, 8, y + 2);
+        }
+      }
+      swordContainer.add(roleMark);
+    }
     swordContainer.setDepth(8);
     enemy.setDepth(7);
 
@@ -3118,8 +3192,23 @@ class MainScene extends Phaser.Scene {
           Math.cos(launchAngle) * speed,
           Math.sin(launchAngle) * speed
         );
-        this.lastJongnamTrailX = this.player.x;
-        this.lastJongnamTrailY = this.player.y;
+        this.player.setRotation(launchAngle);
+        this.player.setVelocity(
+          Math.cos(launchAngle) * speed,
+          Math.sin(launchAngle) * speed
+        );
+        // 발사 시 이전 턴 잔상을 비우고 출발 좌표를 첫 꼭짓점(isVertex: true)으로 기록
+        this.sectTrailGraphics.clear();
+        this.sectTrailPoints = [{
+          x: this.player.x,
+          y: this.player.y,
+          angle: launchAngle,
+          time: this.time.now,
+          isVertex: true
+        }];
+        this.lastTrailSamplePos = { x: this.player.x, y: this.player.y };
+        this.lastTrailSampleAngle = launchAngle;
+        this.jongnamDistSinceStar = 0;
         this.turnState = 'PLAYER_MOVING';
       }
     });
@@ -4734,84 +4823,11 @@ class MainScene extends Phaser.Scene {
     });
   }
 
-  // 캐릭터 이동 경로를 따라 점점 좁아지며 은은하게 남는 매화 꽃길 궤적
+  // [화산파 전용] 이동 경로를 따라 은은하게 남는 매화 꽃길
   createBlossomTrail() {
     const moveAngle = Math.atan2(this.player.body.velocity.y, this.player.body.velocity.x);
     const backwardAngle = moveAngle + Math.PI;
-
-    if (this.selectedSect !== 'hwasan') {
-      const g = this.add.graphics().setDepth(6);
-      const perpendicular = moveAngle + Math.PI / 2;
-      if (this.selectedSect === 'mudang') {
-        // 무당은 지나간 자리에 금빛 호흡 자국과 작은 기운 입자가 남는다.
-        const tailX = this.player.x + Math.cos(backwardAngle) * 34;
-        const tailY = this.player.y + Math.sin(backwardAngle) * 34;
-        g.lineStyle(7, 0x6f521b, 0.24);
-        g.lineBetween(this.player.x, this.player.y, tailX, tailY);
-        g.lineStyle(2.2, 0xd4af37, 0.95);
-        g.lineBetween(this.player.x, this.player.y, tailX, tailY);
-        g.lineStyle(1, 0xffefb0, 0.95);
-        g.lineBetween(
-          this.player.x + Math.cos(perpendicular) * 3,
-          this.player.y + Math.sin(perpendicular) * 3,
-          tailX + Math.cos(perpendicular) * 3,
-          tailY + Math.sin(perpendicular) * 3
-        );
-        for (let i = 0; i < 4; i++) {
-          const distance = 7 + i * 7;
-          const side = (i % 2 === 0 ? 1 : -1) * (3 + i * 0.5);
-          const px = this.player.x + Math.cos(backwardAngle) * distance + Math.cos(perpendicular) * side;
-          const py = this.player.y + Math.sin(backwardAngle) * distance + Math.sin(perpendicular) * side;
-          g.fillStyle(i % 2 === 0 ? 0xffefb0 : 0xd4af37, 0.95 - i * 0.12);
-          g.fillCircle(px, py, 2.7 - i * 0.35);
-        }
-      } else {
-        // 종남 별자리는 속도 방향에 고정하지 않고 실제 지나간 지점에 불규칙한 별무리를 남긴다.
-        const patterns = [
-          { points: [[-11, -4], [-7, 7], [0, -8], [3, 3], [11, -2]], links: [[0, 2], [2, 1], [1, 3], [3, 4]] },
-          { points: [[-10, 5], [-5, -7], [1, 2], [6, -9], [10, 6]], links: [[0, 2], [2, 1], [2, 4], [4, 3]] },
-          { points: [[-12, -1], [-6, 8], [-2, -7], [5, 4], [10, -6]], links: [[0, 1], [1, 3], [3, 2], [2, 4]] }
-        ];
-        const pattern = Phaser.Math.RND.pick(patterns);
-        const rotation = Phaser.Math.FloatBetween(-0.85, 0.85);
-        const scale = Phaser.Math.FloatBetween(0.82, 1.08);
-        const points = pattern.points.map(([offsetX, offsetY]) => ({
-          x: this.player.x + (offsetX * Math.cos(rotation) - offsetY * Math.sin(rotation)) * scale,
-          y: this.player.y + (offsetX * Math.sin(rotation) + offsetY * Math.cos(rotation)) * scale
-        }));
-
-        pattern.links.forEach(([from, to]) => {
-          g.lineStyle(3.8, 0x123b91, 0.62);
-          g.lineBetween(points[from].x, points[from].y, points[to].x, points[to].y);
-          g.lineStyle(1.2, 0x7dd3fc, 0.96);
-          g.lineBetween(points[from].x, points[from].y, points[to].x, points[to].y);
-        });
-        points.forEach((point, i) => {
-          const radius = i === 2 ? 2.8 : Phaser.Math.FloatBetween(1.6, 2.3);
-          g.fillStyle(0x123b91, 0.95);
-          g.fillCircle(point.x, point.y, radius + 1.2);
-          g.fillStyle(i === 2 ? 0xffffff : 0xdbeafe, 1);
-          g.fillCircle(point.x, point.y, radius);
-          if (i === 0 || i === 2 || i === 4) {
-            g.lineStyle(0.9, 0x93c5fd, 0.95);
-            g.lineBetween(point.x - radius - 1.8, point.y, point.x + radius + 1.8, point.y);
-            g.lineBetween(point.x, point.y - radius - 1.8, point.x, point.y + radius + 1.8);
-          }
-        });
-      }
-      const fade = { targets: g, alpha: 0, duration: this.selectedSect === 'mudang' ? 340 : Phaser.Math.Between(520, 760), onComplete: () => g.destroy() };
-      if (this.selectedSect === 'mudang') {
-        fade.x = Math.cos(backwardAngle) * 9;
-        fade.y = Math.sin(backwardAngle) * 9;
-      }
-      this.tweens.add(fade);
-      return;
-    }
-
-    // 진행 방향의 직각(수직) 벡터
     const perpAngle = moveAngle + Math.PI / 2;
-
-    // 경로 중심선 근처로 좁게 꽃잎 1~2장 배치 (부채꼴 확산 X, 중심선 수렴 꽃길)
     const count = this.turnComboCount >= 3 ? 2 : 1;
 
     for (let i = 0; i < count; i++) {
@@ -4821,7 +4837,6 @@ class MainScene extends Phaser.Scene {
           : ['petal_pink', 'petal_white']
       );
 
-      // 중심선 좌우 폭을 -5px ~ +5px 이내로 좁게 제한
       const lateralOffset = Phaser.Math.FloatBetween(-5.5, 5.5);
       const px = this.player.x + Math.cos(perpAngle) * lateralOffset;
       const py = this.player.y + Math.sin(perpAngle) * lateralOffset;
@@ -4832,24 +4847,214 @@ class MainScene extends Phaser.Scene {
       petal.setScale(Phaser.Math.FloatBetween(0.75, 1.05));
       petal.setAlpha(0.85);
 
-      // 꽃잎이 빠르게 흩날리지 않고 제자리에 살며시 머물며 천천히 감속 (경로를 은은하게 유지)
       const driftDist = Phaser.Math.Between(6, 14);
-      const targetX = petal.x + Math.cos(backwardAngle) * driftDist;
-      const targetY = petal.y + Math.sin(backwardAngle) * driftDist;
-
       this.tweens.add({
         targets: petal,
-        x: targetX,
-        y: targetY,
+        x: petal.x + Math.cos(backwardAngle) * driftDist,
+        y: petal.y + Math.sin(backwardAngle) * driftDist,
         rotation: petal.rotation + Phaser.Math.FloatBetween(-0.8, 0.8),
         alpha: 0,
         scaleX: 0.4,
         scaleY: 0.4,
-        duration: Phaser.Math.Between(750, 1100), // 길고 은은한 꽃길 지속시간
+        duration: Phaser.Math.Between(750, 1100),
         ease: 'Sine.easeOut',
         onComplete: () => petal.destroy()
       });
     }
+  }
+
+  // [무당파·종남파 공용] 이동 좌표를 수집하고 잔상을 매 프레임 새로 그리는 함수
+  updateSectTrail(isMoving, speed) {
+    if (!this.sectTrailGraphics) return;
+    const now = this.time.now;
+    const maxAge = this.selectedSect === 'mudang' ? 420 : 560;
+
+    if (isMoving && !this.isHitStopping && this.turnComboCount >= 1 && speed > 50) {
+      const moveAngle = Math.atan2(this.player.body.velocity.y, this.player.body.velocity.x);
+
+      if (!this.lastTrailSamplePos) {
+        this.lastTrailSamplePos = { x: this.player.x, y: this.player.y };
+        this.lastTrailSampleAngle = moveAngle;
+        this.jongnamDistSinceStar = 0;
+        this.sectTrailPoints.push({
+          x: this.player.x,
+          y: this.player.y,
+          angle: moveAngle,
+          time: now,
+          isVertex: true,
+          isStarNode: true
+        });
+      } else {
+        const dist = Phaser.Math.Distance.Between(
+          this.lastTrailSamplePos.x, this.lastTrailSamplePos.y,
+          this.player.x, this.player.y
+        );
+        const angleDiff = Math.abs(Phaser.Math.Angle.Wrap(moveAngle - (this.lastTrailSampleAngle ?? moveAngle)));
+        const bounced = angleDiff > 0.30;
+        const minStep = this.selectedSect === 'mudang' ? 12 : 10;
+
+        if (bounced || dist >= minStep) {
+          this.jongnamDistSinceStar = (this.jongnamDistSinceStar || 0) + dist;
+          const makeStarNode = this.selectedSect === 'jongnam' && (bounced || this.jongnamDistSinceStar >= 72);
+          if (makeStarNode) {
+            this.jongnamDistSinceStar = 0;
+          }
+
+          this.sectTrailPoints.push({
+            x: this.player.x,
+            y: this.player.y,
+            angle: moveAngle,
+            time: now,
+            isVertex: bounced,
+            isStarNode: makeStarNode
+          });
+
+          this.lastTrailSamplePos = { x: this.player.x, y: this.player.y };
+          this.lastTrailSampleAngle = moveAngle;
+
+          if (this.selectedSect === 'jongnam' && (bounced || Phaser.Math.Between(0, 2) === 0)) {
+            this.spawnJongnamStardust(this.player.x, this.player.y, moveAngle);
+          }
+        }
+      }
+    } else if (!isMoving) {
+      this.lastTrailSamplePos = null;
+      this.jongnamDistSinceStar = 0;
+    }
+
+    this.sectTrailPoints = this.sectTrailPoints.filter(pt => now - pt.time < maxAge);
+    this.sectTrailGraphics.clear();
+    if (this.sectTrailPoints.length < 2) return;
+
+    if (this.selectedSect === 'mudang') {
+      this.drawMudangRibbon(now, maxAge);
+    } else if (this.selectedSect === 'jongnam') {
+      this.drawJongnamConstellationBeam(now, maxAge);
+    }
+  }
+
+  // [무당파 전용] 먹색(음)과 백색(양)이 교차하며 꼬리로 갈수록 가늘어지는 태극 붓결
+  drawMudangRibbon(now, maxAge) {
+    const g = this.sectTrailGraphics;
+    const pts = this.sectTrailPoints;
+    const phaseBase = now * 0.012;
+
+    for (let i = 1; i < pts.length; i++) {
+      const p0 = pts[i - 1];
+      const p1 = pts[i];
+      const progress = i / (pts.length - 1);
+      const life = Math.max(0, 1 - (now - p1.time) / maxAge);
+      const taper = progress * life;
+      if (taper <= 0.03) continue;
+
+      const segAngle = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+      const perpX = -Math.sin(segAngle);
+      const perpY = Math.cos(segAngle);
+
+      const wave0 = Math.sin(phaseBase - (pts.length - (i - 1)) * 0.65) * 7.5 * ((i - 1) / (pts.length - 1));
+      const wave1 = Math.sin(phaseBase - (pts.length - i) * 0.65) * 7.5 * progress;
+
+      // ① 음(陰) 궤적: 짙은 먹색 수묵 붓결 + 옅은 회색 테두리
+      g.lineStyle(5.5 * taper, 0x17191c, 0.72 * life);
+      g.lineBetween(p0.x + perpX * wave0, p0.y + perpY * wave0, p1.x + perpX * wave1, p1.y + perpY * wave1);
+      g.lineStyle(1.8 * taper, 0x9298a1, 0.55 * life);
+      g.lineBetween(p0.x + perpX * wave0, p0.y + perpY * wave0, p1.x + perpX * wave1, p1.y + perpY * wave1);
+
+      // ② 양(陽) 궤적: 반대편으로 감기는 온백색 기운
+      g.lineStyle(3.2 * taper, 0xf2f1ec, 0.88 * life);
+      g.lineBetween(p0.x - perpX * wave0, p0.y - perpY * wave0, p1.x - perpX * wave1, p1.y - perpY * wave1);
+    }
+
+    const head = pts[pts.length - 1];
+    const headLife = Math.max(0, 1 - (now - head.time) / maxAge);
+    g.fillStyle(0xb59b64, 0.85 * headLife);
+    g.fillCircle(head.x, head.y, 2.6 * headLife);
+  }
+
+  // [종남파 전용] 꼬리 끝까지 매끄럽게 가늘어지는 은하수 검기 + 반짝이는 4각 별자리 마디
+  drawJongnamConstellationBeam(now, maxAge) {
+    const g = this.sectTrailGraphics;
+    const pts = this.sectTrailPoints;
+
+    // 1. 꼬리(0)에서 선두(1)로 갈수록 굵기가 자연스럽게 커지는 3중 은하수 광궤
+    for (let i = 1; i < pts.length; i++) {
+      const p0 = pts[i - 1];
+      const p1 = pts[i];
+      const progress = i / (pts.length - 1);
+      const life = Math.max(0, 1 - (now - p1.time) / maxAge);
+      const taper = Math.pow(progress, 0.85) * life;
+      if (taper <= 0.02) continue;
+
+      g.lineStyle(11 * taper, 0x1e3a8a, 0.24 * life);
+      g.lineBetween(p0.x, p0.y, p1.x, p1.y);
+
+      g.lineStyle(4.2 * taper, 0x3b82f6, 0.68 * life);
+      g.lineBetween(p0.x, p0.y, p1.x, p1.y);
+
+      g.lineStyle(1.4 * taper, 0xe4f0ff, 0.95 * life);
+      g.lineBetween(p0.x, p0.y, p1.x, p1.y);
+    }
+
+    // 2. 별자리 마디(반사 꼭짓점 및 72px 간격 노드)에 4각 별빛 점등
+    for (let i = 0; i < pts.length - 1; i++) {
+      const pt = pts[i];
+      if (!pt.isStarNode) continue;
+
+      const progress = i / (pts.length - 1);
+      const life = Math.max(0, 1 - (now - pt.time) / maxAge);
+      const starScale = Math.min(1, progress * 1.8 + 0.15) * life;
+      if (starScale <= 0.05) continue;
+
+      const baseLen = pt.isVertex ? 8.5 : 5.5;
+      const rLong = baseLen * starScale;
+      const rShort = rLong * 0.24;
+
+      g.fillStyle(0x3b82f6, 0.28 * starScale);
+      g.fillCircle(pt.x, pt.y, rLong * 1.15);
+
+      g.fillStyle(0xe4f0ff, 0.95 * starScale);
+      g.fillPoints([
+        { x: pt.x, y: pt.y - rLong },
+        { x: pt.x + rShort, y: pt.y },
+        { x: pt.x, y: pt.y + rLong },
+        { x: pt.x - rShort, y: pt.y }
+      ], true);
+      g.fillPoints([
+        { x: pt.x - rLong, y: pt.y },
+        { x: pt.x, y: pt.y - rShort },
+        { x: pt.x + rLong, y: pt.y },
+        { x: pt.x, y: pt.y + rShort }
+      ], true);
+    }
+  }
+
+  // [종남파 전용] 검기 주변에 잔잔히 흩어져 사라지는 마름모 별가루
+  spawnJongnamStardust(x, y, moveAngle) {
+    const perpAngle = moveAngle + Math.PI / 2;
+    const spread = Phaser.Math.FloatBetween(-8, 8);
+    const sx = x + Math.cos(perpAngle) * spread;
+    const sy = y + Math.sin(perpAngle) * spread;
+
+    const size = Phaser.Math.FloatBetween(2, 3.4);
+    const color = Phaser.Math.RND.pick([0xe4f0ff, 0x93c5fd]);
+    const speck = this.add.rectangle(sx, sy, size, size, color, 0.9);
+    speck.setDepth(6);
+    speck.setRotation(Math.PI / 4);
+
+    const driftAngle = moveAngle + Math.PI + Phaser.Math.FloatBetween(-0.5, 0.5);
+    const driftDist = Phaser.Math.FloatBetween(6, 14);
+
+    this.tweens.add({
+      targets: speck,
+      x: sx + Math.cos(driftAngle) * driftDist,
+      y: sy + Math.sin(driftAngle) * driftDist,
+      alpha: 0,
+      scaleX: 0.2,
+      scaleY: 0.2,
+      duration: Phaser.Math.Between(360, 520),
+      ease: 'Sine.easeOut',
+      onComplete: () => speck.destroy()
+    });
   }
 
   // 화려한 적 처치 연출
@@ -4989,6 +5194,11 @@ class MainScene extends Phaser.Scene {
     livingEnemies.forEach(e => {
       e.hasHitPlayerThisTurn = false;
       if (e.body) e.body.setDrag(0.85);
+      if (e.behavior === 'rusher') {
+        const tellAngle = Phaser.Math.Angle.Between(e.x, e.y, this.player.x, this.player.y);
+        e.setRotation(tellAngle);
+        if (e.swordContainer) e.swordContainer.setRotation(tellAngle);
+      }
     });
 
     if (livingEnemies.length === 0) {
@@ -5016,7 +5226,13 @@ class MainScene extends Phaser.Scene {
 
         const directAngle = Phaser.Math.Angle.Between(e.x, e.y, this.player.x, this.player.y);
 
-        if (pattern === 1) {
+        if (e.behavior === 'armored') {
+          launchAngle = directAngle;
+          launchSpeed = Phaser.Math.Between(270, 320);
+        } else if (e.behavior === 'rusher') {
+          launchAngle = directAngle;
+          launchSpeed = Phaser.Math.Between(500, 560);
+        } else if (pattern === 1) {
           launchAngle = directAngle;
           launchSpeed = Phaser.Math.Between(360, 420);
         } else if (pattern === 2) {
@@ -5153,6 +5369,7 @@ class MainScene extends Phaser.Scene {
 
   // 문파 기술별 공격 검흔 및 타격 수를 시각적으로 표시
   drawSectAttackEffect(skill, angle, targetX, targetY, targets = null) {
+    this.playTechniqueSfx(skill);
     const g = this.add.graphics();
     g.setDepth(16);
 
@@ -5941,34 +6158,30 @@ class MainScene extends Phaser.Scene {
 
     if (this.turnState === 'TITLE') return;
 
+    if (this.turnState === 'TITLE') return;
+
+    // 캐릭터가 멈춘 뒤에도 남아 있는 무당·종남 잔상이 자연스럽게 사라지도록 갱신
+    if (this.turnState !== 'PLAYER_MOVING' && this.sectTrailPoints && this.sectTrailPoints.length > 0) {
+      this.updateSectTrail(false, 0);
+    }
+
     if (this.turnState === 'PLAYER_MOVING') {
       const speed = this.player.body.velocity.length();
 
-      // 종남은 시간 간격 대신 실제 이동 거리를 따라 별자리를 남겨 회전 방향에 끌려가지 않게 한다.
-      const canLeaveTrail = !this.isHitStopping && this.turnComboCount >= 1 && speed > 50;
-      if (canLeaveTrail && this.selectedSect === 'jongnam') {
-        if (this.lastJongnamTrailX === null || this.lastJongnamTrailY === null) {
-          this.lastJongnamTrailX = this.player.x;
-          this.lastJongnamTrailY = this.player.y;
+      if (this.selectedSect === 'hwasan') {
+        // 화산파는 기존 매화 꽃길 사용
+        this.sectTrailGraphics.clear();
+        if (!this.isHitStopping && this.turnComboCount >= 1 && speed > 50) {
+          const now = this.time.now;
+          const interval = this.turnComboCount >= 3 ? 32 : 46;
+          if (now - this.lastPetalTime > interval) {
+            this.lastPetalTime = now;
+            this.createBlossomTrail();
+          }
         }
-        const trailDistance = Phaser.Math.Distance.Between(
-          this.lastJongnamTrailX,
-          this.lastJongnamTrailY,
-          this.player.x,
-          this.player.y
-        );
-        if (trailDistance >= 24) {
-          this.createBlossomTrail();
-          this.lastJongnamTrailX = this.player.x;
-          this.lastJongnamTrailY = this.player.y;
-        }
-      } else if (canLeaveTrail) {
-        const now = this.time.now;
-        const interval = this.turnComboCount >= 3 ? 32 : 46;
-        if (now - this.lastPetalTime > interval) {
-          this.lastPetalTime = now;
-          this.createBlossomTrail();
-        }
+      } else if (this.selectedSect === 'mudang' || this.selectedSect === 'jongnam') {
+        // 무당파와 종남파는 새로운 단일 도화지 경로 방식 사용
+        this.updateSectTrail(true, speed);
       }
 
       if (!this.isHitStopping) {
